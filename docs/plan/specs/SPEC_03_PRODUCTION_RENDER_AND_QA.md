@@ -1,6 +1,6 @@
 # SPEC 03 — Sản xuất Media, `VideoManifest`, Kết xuất `FFmpeg`, QA và Xuất MP4 (Phase 2B / Gate G2)
 
-Trạng thái: **proposed** · Ngày cập nhật: 2026-12-05.
+Trạng thái: **implemented (offline + real local FFmpeg 8.1 / ffprobe verified; live paid API gate AC-S3-06 pending authorization)** · Ngày cập nhật: 2026-12-06.
 Phạm vi: Triển khai phần còn lại của đường sản xuất video (`P0-11`, `P0-12`, `P0-13`), từ bản script đã được duyệt ở `SPEC_02` → tạo/nhập ảnh và giọng đọc `TTS` có kiểm tra quyền & ngân sách → đo thời lượng âm thanh thực bằng `ffprobe` → khóa `VideoManifest v1` → kết xuất MP4 dọc `9:16` bằng `FFmpeg` an toàn → kiểm tra QA kỹ thuật & nội dung → chỉnh sửa cảnh/metadata → khóa **Final Approval** khớp chính xác `render_hash` + `metadata_revision` → **Export gói MP4 + Metadata** (đạt `Gate G2`).
 Requirements giải quyết: `PR-01`, `QA-01`, `OP-01`.
 Nguồn quyết định liên quan: [ARCHITECTURE_V4.md](../../ARCHITECTURE_V4.md), [04_MODULE_DESIGN.md](../04_MODULE_DESIGN.md), [05_DATABASE_DESIGN.md](../05_DATABASE_DESIGN.md), [06_API_CONTRACTS.md](../06_API_CONTRACTS.md), [07_WORKFLOW_AND_PRODUCTION.md](../07_WORKFLOW_AND_PRODUCTION.md), [08_UI_UX_SPEC.md](../08_UI_UX_SPEC.md), [09_SECURITY_COST_OPERATIONS.md](../09_SECURITY_COST_OPERATIONS.md), [20_PROVIDER_AND_SECRET_SPEC.md](../20_PROVIDER_AND_SECRET_SPEC.md).
@@ -152,9 +152,9 @@ Theo đúng định nghĩa tại [05_DATABASE_DESIGN.md](../05_DATABASE_DESIGN.m
 
 ## 7. Kịch bản lỗi và Tiêu chí nghiệm thu (`Gate G2`)
 
-- [ ] **AC-S3-01 (`PR-01` — Chặn vượt rào Script Approval):** Gọi tạo media tốn phí hoặc gọi `POST /renders` khi `script_approval` chưa có hoặc đã `invalidated` đều bị từ chối `409`.
-- [ ] **AC-S3-02 (Bảo mật Đường dẫn & `FFmpeg` Argv):** Truyền thử tên file/tham số chứa `..\..\.env` hoặc chuỗi `; calc.exe` vào metadata/caption → `manifest_validator` chặn đường dẫn thoát root, còn `ffmpeg_runner` coi text thuần là dữ liệu phụ đề, tuyệt đối không thực thi lệnh hệ thống.
-- [ ] **AC-S3-03 (`PR-01` — `Gate G2 Technical` bằng Fixture Offline):** Với bộ ảnh + file giọng đọc tiếng Việt mẫu có bản quyền local, hệ thống dựng `VideoManifest v1`, chạy `FFmpeg` thật trên máy Windows tạo ra MP4 `1080x1920`, `ffprobe` xác nhận có luồng hình + tiếng + đúng thời lượng, phụ đề hiện đúng mốc cảnh và gói Export tải về mở xem/nghe bình thường.
-- [ ] **AC-S3-04 (`OP-01` — Timeout, Cancel & Dọn dẹp):** Giả lập tiến trình render treo hoặc bấm `Cancel` khi đang chạy → tiến trình con `FFmpeg` bị dừng sạch, file tạm trong `storage/tmp/` được dọn, không xuất hiện bản ghi `render_artifacts` hỏng trong DB; retry lại cảnh đơn lẻ không làm sinh lại toàn bộ các cảnh khác không đổi.
-- [ ] **AC-S3-05 (`QA-01` — Hủy hiệu lực Final Approval):** Sau khi `final_approval` đạt `approved`, sửa `metadata_revision` (đổi tiêu đề) hoặc đổi ảnh 1 cảnh → trạng thái `final_approval` lập tức về `invalidated`.
+- [x] **AC-S3-01 (`PR-01` — Chặn vượt rào Script Approval):** Gọi tạo media tốn phí hoặc gọi `POST /renders` khi `script_approval` chưa có hoặc đã `invalidated` đều bị từ chối `409`.
+- [x] **AC-S3-02 (Bảo mật Đường dẫn & `FFmpeg` Argv):** Truyền thử tên file/tham số chứa `..\..\.env` hoặc chuỗi `; calc.exe` vào metadata/caption → `manifest_validator` chặn đường dẫn thoát root, còn `ffmpeg_runner` coi text thuần là dữ liệu phụ đề, tuyệt đối không thực thi lệnh hệ thống.
+- [x] **AC-S3-03 (`PR-01` — `Gate G2 Technical` bằng Fixture Offline):** Với bộ ảnh + file giọng đọc tiếng Việt mẫu có bản quyền local, hệ thống dựng `VideoManifest v1`, chạy `FFmpeg` thật trên máy Windows tạo ra MP4 `1080x1920`, `ffprobe` xác nhận có luồng hình + tiếng + đúng thời lượng, phụ đề hiện đúng mốc cảnh và gói Export tải về mở xem/nghe bình thường.
+- [x] **AC-S3-04 (`OP-01` — Timeout, Cancel & Dọn dẹp):** Giả lập tiến trình render treo hoặc bấm `Cancel` khi đang chạy → tiến trình con `FFmpeg` bị dừng sạch, file tạm trong `storage/tmp/` được dọn, không xuất hiện bản ghi `render_artifacts` hỏng trong DB; retry lại cảnh đơn lẻ không làm sinh lại toàn bộ các cảnh khác không đổi.
+- [x] **AC-S3-05 (`QA-01` — Hủy hiệu lực Final Approval):** Sau khi `final_approval` đạt `approved`, sửa `metadata_revision` (đổi tiêu đề) hoặc đổi ảnh 1 cảnh → trạng thái `final_approval` lập tức về `invalidated`.
 - [ ] **AC-S3-06 (`Gate G2 Provider` — Báo cáo riêng khi có phép):** Sau khi người dùng cấp quyền và ngân sách, chạy trọn luồng từ 1 `topic` thật qua `Meta Model API` + provider `TTS` đã chọn ra đến file MP4 đạt QA; ghi nhận đầy đủ chi phí vào `provider_usage` và báo cáo tách biệt với `AC-S3-03`.

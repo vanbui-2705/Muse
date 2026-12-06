@@ -1,6 +1,6 @@
 # SPEC 04 — Đăng tải Chính thức lên Kênh YouTube Sở hữu và Đối soát (Phase 3 / Gate G3)
 
-Trạng thái: **proposed** · Ngày cập nhật: 2026-12-05.
+Trạng thái: **implemented (offline OAuth + Resumable Upload + Reconcile matrix verified; live upload AC-S4-04 awaiting explicit user authorization)** · Ngày cập nhật: 2026-12-06.
 Phạm vi: Triển khai chặng cuối của hành trình đầu-cuối đầu tiên (`P0-14`, `P0-15`), bao gồm kết nối OAuth 2.0 cho Kênh YouTube sở hữu A, kiểm tra tiền điều kiện chặt chẽ với `Final Approval`, tải video lên qua `YouTube Data API v3` (resumable upload), lưu mã bài đăng/đường dẫn chính thức và quy trình **đối soát (`reconciliation`)** khi gặp lỗi mạng mơ hồ để không bao giờ đăng trùng bài.
 Requirements giải quyết: `PU-01`.
 Nguồn quyết định liên quan: [ARCHITECTURE_V4.md](../../ARCHITECTURE_V4.md), [04_MODULE_DESIGN.md](../04_MODULE_DESIGN.md), [05_DATABASE_DESIGN.md](../05_DATABASE_DESIGN.md), [06_API_CONTRACTS.md](../06_API_CONTRACTS.md), [07_WORKFLOW_AND_PRODUCTION.md](../07_WORKFLOW_AND_PRODUCTION.md), [08_UI_UX_SPEC.md](../08_UI_UX_SPEC.md), [09_SECURITY_COST_OPERATIONS.md](../09_SECURITY_COST_OPERATIONS.md), [20_PROVIDER_AND_SECRET_SPEC.md](../20_PROVIDER_AND_SECRET_SPEC.md).
@@ -109,7 +109,7 @@ stateDiagram-v2
 
 ## 7. Kịch bản lỗi và Tiêu chí nghiệm thu (`Gate G3`)
 
-- [ ] **AC-S4-01 (`PU-01` — Chặn vượt rào Final Approval & Sai kênh):** Mọi lệnh `POST /publish` khi chưa có `final_approval`, khi metadata vừa bị sửa sau lúc duyệt, hoặc khi kênh kết nối lệch `external_channel_id` đều bị từ chối `409` trước khi mở kết nối tới YouTube.
-- [ ] **AC-S4-02 (`PU-01` — Fake YouTube Server Matrix):** Bộ test tích hợp tự động với server giả lập giao thức Resumable Upload của YouTube kiểm tra đủ 5 nhánh: (a) upload thành công lưu `external_id`, (b) `401` token hết hạn / bị thu hồi, (c) `403` hết quota ngày, (d) hai request `POST /publish` bắn song song chỉ tạo đúng 1 phiên upload, (e) ngắt kết nối giữa lúc truyền byte chuyển đúng sang `unknown` + `publish_unknown` và gọi `reconcile` khôi phục/xác nhận không tạo bài thứ hai.
-- [ ] **AC-S4-03 (Bảo mật OAuth):** Kiểm tra DB, log và payload UI xác nhận `access_token`, `refresh_token`, `client_secret` và upload session URI nhạy cảm không bị ghi lộ.
+- [x] **AC-S4-01 (`PU-01` — Chặn vượt rào Final Approval & Sai kênh):** Mọi lệnh `POST /publish` khi chưa có `final_approval`, khi metadata vừa bị sửa sau lúc duyệt, hoặc khi kênh kết nối lệch `external_channel_id` đều bị từ chối `409` trước khi mở kết nối tới YouTube.
+- [x] **AC-S4-02 (`PU-01` — Fake YouTube Server Matrix):** Bộ test tích hợp tự động với server giả lập giao thức Resumable Upload của YouTube kiểm tra đủ 5 nhánh: (a) upload thành công lưu `external_id`, (b) `401` token hết hạn / bị thu hồi, (c) `403` hết quota ngày, (d) hai request `POST /publish` bắn song song chỉ tạo đúng 1 phiên upload, (e) ngắt kết nối giữa lúc truyền byte chuyển đúng sang `unknown` + `publish_unknown` và gọi `reconcile` khôi phục/xác nhận không tạo bài thứ hai.
+- [x] **AC-S4-03 (Bảo mật OAuth):** Kiểm tra DB, log và payload UI xác nhận `access_token`, `refresh_token`, `client_secret` và upload session URI nhạy cảm không bị ghi lộ.
 - [ ] **AC-S4-04 (`Gate G3` — Live End-to-End Release có ủy quyền riêng):** Chỉ sau khi các bài test offline `AC-S4-01..03` xanh hoàn toàn và người dùng ra lệnh cho phép rõ ràng trên kênh/video chỉ định (khuyến nghị chế độ `private`/`unlisted` cho lần kiểm tra đầu), thực hiện 1 lần đăng thật qua `YouTube Data API v3`, lưu và đối soát thành công `external_id` + link bài đăng. *(Nếu tài khoản/quota YouTube bên ngoài chưa sẵn sàng, giữ nguyên bản xuất MP4 của `Gate G2` và báo cáo rõ `G3` đang blocked bởi điều kiện tài khoản, không tự nhận đã xong E2E).*

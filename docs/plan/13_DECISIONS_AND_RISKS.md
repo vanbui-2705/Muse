@@ -1,33 +1,30 @@
 # ADR register, risks và câu hỏi mở
 
-Trạng thái: **proposed**. `Accepted baseline` nghĩa V4 đã được dùng làm hướng lập kế hoạch, không có nghĩa runtime đã xác minh. Thay đổi quyết định cần ADR mới, tác động schema/API/task và cách migrate.
+Trạng thái: **validated for local implementation (`SPEC_00..07`)**. Thay đổi quyết định cần ADR mới, tác động schema/API/task và cách migrate.
 
 | ADR | Quyết định/alternative | Trạng thái và lý do |
 |---|---|---|
 | ADR-01 | Một Muse repo/modular monolith; không Genfeed/Postiz/MPT runtime | Accepted baseline từ V4; ownership rõ, giảm vận hành. |
-| ADR-02 | SQLite WAL + local media + one worker/render; không broker/DB phân tán | Accepted baseline; phải qua contention/restart/backup tests. |
-| ADR-03 | Muse `VideoManifest` + FFmpeg/ffprobe; không LLM shell commands | Accepted baseline; kiểm soát timeline và input. |
-| ADR-04 | Meta Model API là LLM/Image candidate; TTS chọn riêng | Proposed; account/terms/cost/quality chưa xác minh. |
-| ADR-05 | Official YouTube publish sau exact human approval; export fallback | Accepted product baseline; OAuth/account/quota và live call còn gate. |
-| ADR-06 | Polling job status cho P0; SSE chỉ nếu reconnect UX cần | Proposed để đơn giản hóa; cần UI validation. |
-| ADR-07 | Migration/ORM, component library, credential storage | Open; chọn sau spike/schema và môi trường đích. |
+| ADR-02 | SQLite WAL + local media + one worker/render; không broker/DB phân tán | Accepted & runtime-verified (`SQLite 3.53.1`); qua contention/restart/backup tests. |
+| ADR-03 | Muse `VideoManifest` + FFmpeg/ffprobe (`shell=False`); không LLM shell commands | Accepted & runtime-verified (`FFmpeg 8.1`); kiểm soát chặt timeline và đường dẫn. |
+| ADR-04 | `Meta Model API` (`muse-spark-1.3`, `muse-image-1.0` ở Standard Mode) cho LLM/Image; `Google Cloud TTS` (`vi-VN-Neural2`/`WaveNet`) + `OpenAI-compatible Speech` cho Cloud TTS kèm `Windows SAPI5` / manual upload fallback | Accepted with live-budget gate (2026-12-06); domain độc lập hoàn toàn qua `MediaSynthesisPort`, dễ chuyển đổi bằng cấu hình `MUSE_TTS_BACKEND`. |
+| ADR-05 | Official YouTube publish (hỗ trợ cả đăng ngay và hẹn giờ `status.publishAt` khi `privacyStatus="private"`) sau exact human approval; export `.zip` làm fallback | Accepted; ma trận lỗi/reconcile đã kiểm chứng offline, live call chờ ủy quyền riêng. |
+| ADR-06 | Polling job status có backoff cho P0/P1 | Accepted (2026-12-06); đơn giản, tin cậy, tự phục hồi khi reload trình duyệt. |
+| ADR-07 | `sqlite3` chuẩn + runner `.sql` đánh số (`0001..0007`); Windows Credential Manager (`SecretStorePort`) + `env` read-only lock; React + Vite + TS + Tailwind CSS | Accepted & runtime-verified (2026-12-06); gọn nhẹ, kiểm soát sát transaction ngắn và zero secret trong SQLite. |
+| ADR-08 | Snapshot sao lưu nhất quán kết hợp `sqlite3.Connection.backup()` + manifest SHA-256 media cục bộ và Garbage Collection tôn trọng active lease (`SPEC_06`) | Accepted (2026-12-06); đáp ứng đầy đủ `OP-01` & `09_SECURITY_COST_OPERATIONS.md` mà không cần thêm dịch vụ lưu trữ ngoài. |
 
 | Risk | Ảnh hưởng | Giảm thiểu / owner quyết định |
 |---|---|---|
-| R-01 Meta API/TTS không khả dụng, phí cao hoặc tiếng Việt kém | Không đạt arbitrary-topic AI video và G3 chưa thể đóng | Adapter thay được, manual fallback có nhãn nhưng không thay G2 provider; user chốt budget/provider sau evidence. |
-| R-02 Ví dụ kênh thiếu quyền/metadata hoặc quá ít | Skill suy đoán sai | Manual import có rights/source, inference flags, user duyệt; user xác nhận nguồn. |
-| R-03 SQLite writer contention/crash | Job trùng hoặc mất state | Atomic claim/lease, short transactions, crash matrix, đo trên máy đích; ADR scale nếu cần. |
-| R-04 FFmpeg build/codec/license hoặc máy không đủ tài nguyên | Không render/QA đạt | Phase 0 kiểm tra build, fixture và resource; thay build/template trước khi đổi stack. |
-| R-05 YouTube OAuth/quota/account/audit hạn chế | G3 bị chặn | Official docs và authorized owned-channel validation; export vẫn G2, không nhận G3. |
-| R-06 Timeout upload mơ hồ | Đăng trùng hoặc mất bài | Operation key, resumable session nếu phù hợp, unknown state và đối soát; dừng auto retry. |
-| R-07 Secret/media rights/prompt injection | Rò rỉ, vi phạm quyền hoặc thao tác sai | Server-side secret, managed paths, provenance, human QA và security tests. |
-| R-08 Scope creep từ P1/lịch/đa nền tảng | Chậm video đầu | G1→G3 critical path; P1 có gate riêng. |
+| R-01 Meta API/TTS không khả dụng, phí cao hoặc tiếng Việt kém | Chưa đóng cổng provider trả phí `AC-S3-06` | Hỗ trợ đa backend (`fake`, `windows_sapi`, `google_cloud_tts`, `openai_tts`) và upload audio thủ công; kiểm soát bằng trần ngân sách `per_project_minor` / `per_run_minor`. |
+| R-02 Ví dụ kênh thiếu quyền/metadata hoặc quá ít | Skill suy đoán sai | Hỗ trợ cả nhập tay có `rights_basis` và đồng bộ `owned_api_video` qua `videos.list` (`SPEC_07`); ép hạ `confidence` khi `< 5` mẫu. |
+| R-03 SQLite writer contention/crash | Job trùng hoặc mất state | Atomic claim `RETURNING`, lease fencing, startup recovery và Online Backup (`SPEC_01`, `SPEC_06`). |
+| R-04 FFmpeg build/codec/license hoặc máy không đủ tài nguyên | Không render/QA đạt | Đã xác minh `FFmpeg 8.1` (`libx264`, `aac`, `libass`), khóa `BoundedSemaphore(1)` và trộn nhạc nền BGM có kiểm soát (`SPEC_03`, `SPEC_07`). |
+| R-05 YouTube OAuth/quota/account/audit hạn chế | `AC-S4-04` chờ tài khoản | Kiểm tra trực tiếp hạn mức trên Google Cloud Console trước lần đăng live; luôn giữ gói Export `.zip` của `Gate G2`. |
+| R-06 Timeout upload mơ hồ | Đăng trùng hoặc mất bài | Lưu `operation_key` và `session_ref` trước khi truyền byte; chuyển `publish_unknown` và đối soát `HTTP 308` trên cùng phiên (`SPEC_04`). |
+| R-07 Secret/media rights/prompt injection | Rò rỉ, vi phạm quyền hoặc thao tác sai | Kho secret ngoài SQLite, `SecretRedactor`, kiểm tra magic bytes/path traversal và rào dữ liệu không tin cậy. |
+| R-08 Scope creep từ P1/lịch/đa nền tảng | Phức tạp hóa kiến trúc | Giữ trọn trong modular monolith V4; chưa thêm nền tảng ngoài YouTube khi chưa có ADR mới. |
 
-## Cần người dùng xác nhận trước code
+## Các thông tin cần người dùng cấp khi mở Live Gate (`AC-S3-06` & `AC-S4-04`)
 
-1. Kênh A là kênh YouTube sở hữu nào và ví dụ đầu vào sẽ được nhập thủ công hay cấp quyền đọc từ API? Không yêu cầu credential trong plan.
-2. Ngân sách trần cho LLM/TTS/ảnh mỗi video và nguồn media được phép sử dụng? Chưa đặt con số mặc định tùy ý.
-3. Mục tiêu format đầu tiên: YouTube Shorts 9:16, ngôn ngữ/giọng đọc và độ dài mục tiêu cụ thể? Đây là assumption sản phẩm cần khóa cho acceptance.
-4. Khi đến G3, video/tài khoản nào được phép dùng để test publish thật? Lệnh đăng live cần ủy quyền riêng tại thời điểm thực hiện.
-
-Không chờ các câu trả lời này để hoàn thành tài liệu độc lập; chỉ giữ các task phụ thuộc ở trạng thái blocked cho tới khi có input. Mọi estimate ở [11](11_IMPLEMENTATION_ROADMAP.md) có uncertainty đó.
+1. API key thực tế trên `/settings` (hoặc `.env`) và trần ngân sách cho phép khi muốn chạy thử `Meta Model API` / `Google Cloud TTS` / `OpenAI TTS`.
+2. Google Cloud OAuth `Client ID` + `Client Secret` và xác nhận video/kênh cụ thể khi muốn chạy lần upload `private` thật đầu tiên lên YouTube (`AC-S4-04`).

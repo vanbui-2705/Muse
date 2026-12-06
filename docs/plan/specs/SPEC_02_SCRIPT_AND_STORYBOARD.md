@@ -1,6 +1,6 @@
 # SPEC 02 — Khởi tạo Dự án, Sinh Script/Storyboard và Cổng Duyệt Script (Phase 2A)
 
-Trạng thái: **proposed** · Ngày cập nhật: 2026-12-05.
+Trạng thái: **implemented (offline verified-runtime; live Meta API optional)** · Ngày cập nhật: 2026-12-06.
 Phạm vi: Triển khai nửa đầu của giai đoạn sản xuất video (`P0-09`, `P0-10`), gồm tạo `VideoProject` gắn cứng với phiên bản `ChannelSkill` đã duyệt, sinh và chỉnh sửa `ScriptDraft` + `Storyboard` + `Claims/Sources` + `Metadata` theo revision bất biến, và khóa **Script Approval Gate** trước khi gọi các bước tốn phí tạo ảnh/voice/render.
 Requirements giải quyết: `CT-01` và cổng duyệt đầu tiên của `QA-01`.
 Nguồn quyết định liên quan: [ARCHITECTURE_V4.md](../../ARCHITECTURE_V4.md), [04_MODULE_DESIGN.md](../04_MODULE_DESIGN.md), [05_DATABASE_DESIGN.md](../05_DATABASE_DESIGN.md), [06_API_CONTRACTS.md](../06_API_CONTRACTS.md), [07_WORKFLOW_AND_PRODUCTION.md](../07_WORKFLOW_AND_PRODUCTION.md), [08_UI_UX_SPEC.md](../08_UI_UX_SPEC.md), [20_PROVIDER_AND_SECRET_SPEC.md](../20_PROVIDER_AND_SECRET_SPEC.md).
@@ -146,8 +146,8 @@ stateDiagram-v2
 
 ## 7. Kịch bản lỗi và Tiêu chí nghiệm thu (`SPEC_02`)
 
-- [ ] **AC-S2-01 (`CT-01` — Ràng buộc Skill Version bất biến):** Tạo project với `ChannelSkill` ở trạng thái `draft` bị từ chối `409`. Tạo project với `v1` (`approved`), sau đó tạo và duyệt `ChannelSkill v2` ở kênh A → project cũ vẫn giữ nguyên `skill_version_id` của `v1`.
-- [ ] **AC-S2-02 (`CT-01` — Schema & Claim Guard):** Khi `FakeLlmAdapter` trả về JSON sai schema, cảnh bị trùng số thứ tự hoặc chứa số liệu không có bản ghi `claims`, hệ thống từ chối lưu hoặc gắn cờ chặn duyệt đúng quy tắc.
-- [ ] **AC-S2-03 (`QA-01` — Exact Revision Approval & Invalidation):** Duyệt `script_revision = 1` thành công; thử gửi lệnh duyệt cho `revision = 1` sau khi đã lưu `revision = 2` bị chặn `409 stale_script_revision`; ngay khi tạo `revision = 2`, bản ghi duyệt của `revision = 1` chuyển sang `invalidated`.
-- [ ] **AC-S2-04 (Concurrency `409`):** Mở hai request sửa script cùng truyền `expected_revision = 1`: request thứ nhất tạo `revision = 2`, request thứ hai nhận `409 revision_conflict` và không làm mất dữ liệu.
-- [ ] **AC-S2-05 (Budget Gate):** Khi trần chi phí dự án đặt bằng `0`, gọi `POST /projects/{id}/script-runs` dừng ngay với mã lỗi `budget` mà không gọi adapter LLM.
+- [x] **AC-S2-01 (`CT-01` — Ràng buộc Skill Version bất biến):** Tạo project với `ChannelSkill` ở trạng thái `draft` bị từ chối `409`. Tạo project với `v1` (`approved`), sau đó tạo và duyệt `ChannelSkill v2` ở kênh A → project cũ vẫn giữ nguyên `skill_version_id` của `v1`.
+- [x] **AC-S2-02 (`CT-01` — Schema & Claim Guard):** Khi `FakeLlmAdapter` hoặc input trả về JSON sai schema, cảnh bị trùng số thứ tự hoặc chứa số liệu không có bản ghi `claims`, hệ thống từ chối lưu hoặc gắn cờ chặn duyệt đúng quy tắc.
+- [x] **AC-S2-03 (`QA-01` — Exact Revision Approval & Invalidation):** Duyệt `script_revision = 1` thành công; thử gửi lệnh duyệt cho `revision = 1` sau khi đã lưu `revision = 2` bị chặn `409 stale_script_revision`; ngay khi tạo `revision = 2`, bản ghi duyệt của `revision = 1` chuyển sang `invalidated`.
+- [x] **AC-S2-04 (Concurrency `409`):** Mở hai request sửa script cùng truyền `expected_revision = 1`: request thứ nhất tạo `revision = 2`, request thứ hai nhận `409 revision_conflict` và không làm mất dữ liệu.
+- [x] **AC-S2-05 (Budget Gate):** Khi trần chi phí dự án đặt bằng `0`, gọi `POST /projects/{id}/script-runs` dừng ngay với mã lỗi `budget` mà không gọi adapter LLM.

@@ -10,7 +10,7 @@
 *.p12
 credentials*.json
 client_secret*.json
-secrets/
+/secrets/
 
 # ==============================================================================
 # 2. Project & Agent System Prompts / AI Instructions (Private)
@@ -34,7 +34,7 @@ workflows/**/prompts/
 # ==============================================================================
 # 3. Runtime Storage, SQLite WAL & Generated Media
 # ==============================================================================
-storage/
+/storage/
 *.sqlite
 *.sqlite3
 *.sqlite3-shm
@@ -50,6 +50,7 @@ storage/
 # ==============================================================================
 __pycache__/
 *.py[cod]
+*.egg-info/
 .venv/
 venv/
 .pytest_cache/
@@ -57,5 +58,6 @@ venv/
 .mypy_cache/
 node_modules/
 dist/
+*.tsbuildinfo
 .DS_Store
 Thumbs.db

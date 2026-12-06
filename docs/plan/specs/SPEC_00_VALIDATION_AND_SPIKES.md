@@ -1,6 +1,6 @@
 # SPEC 00 — Kiểm chứng kỹ thuật và Khóa quyết định mở (Phase 0 / Gate G0)
 
-Trạng thái: **proposed** · Ngày cập nhật: 2026-12-05.
+Trạng thái: **implemented / validated (local toolchain runtime-verified; external API specs & ADRs locked)** · Ngày cập nhật: 2026-12-06.
 Phạm vi: Toàn bộ công việc kiểm chứng tiền điều kiện (`P0-01`, `P0-02`, `P0-03`) và khóa các quyết định mở (`ADR-04` → `ADR-07`) trước khi khởi tạo mã nguồn ứng dụng ở `SPEC_01`.
 Nguồn quyết định liên quan: [VALIDATION.md](../../VALIDATION.md), [02_TECHNICAL_VALIDATION.md](../02_TECHNICAL_VALIDATION.md), [13_DECISIONS_AND_RISKS.md](../13_DECISIONS_AND_RISKS.md), [20_PROVIDER_AND_SECRET_SPEC.md](../20_PROVIDER_AND_SECRET_SPEC.md).
 Ước lượng: **4–8 ngày công kỹ thuật** (không tính thời gian chờ cấp quyền tài khoản bên thứ ba).
@@ -74,7 +74,7 @@ Nguồn quyết định liên quan: [VALIDATION.md](../../VALIDATION.md), [02_TE
 
 ## 4. Tiêu chí nghiệm thu `SPEC_00` (Exit Gate `G0`)
 
-- [ ] **AC-S0-01:** Mọi dòng trong bảng Evidence Register của [02_TECHNICAL_VALIDATION.md](../02_TECHNICAL_VALIDATION.md) cho công cụ local (`Python`, `SQLite`, `Node`, `FFmpeg`, `ffprobe`) có phiên bản thực tế và trạng thái rõ ràng.
-- [ ] **AC-S0-02:** Đã chốt tên ứng viên `LLM`, `Image`, `TTS`, đơn giá ước tính và trần ngân sách mặc định mỗi dự án; không còn phụ thuộc bắt buộc nào ở trạng thái mù mờ.
-- [ ] **AC-S0-03:** Đã ghi rõ yêu cầu OAuth scope, quota và giới hạn chế độ đăng của `YouTube Data API v3` cho kênh A.
-- [ ] **AC-S0-04:** `ADR-04`, `ADR-06`, `ADR-07` trong [13_DECISIONS_AND_RISKS.md](../13_DECISIONS_AND_RISKS.md) được cập nhật quyết định kèm lý do để `SPEC_01` bắt đầu dựng khung mà không phải đoán.
+- [x] **AC-S0-01:** Mọi dòng trong bảng Evidence Register của [02_TECHNICAL_VALIDATION.md](../02_TECHNICAL_VALIDATION.md) cho công cụ local (`Python 3.11.15`, `SQLite 3.53.1`, `Node v22.17.1`, `FFmpeg 8.1`, `ffprobe 8.1`) có phiên bản thực tế và trạng thái `verified-runtime` rõ ràng.
+- [x] **AC-S0-02:** Đã chốt ứng viên `LLM` (`muse-spark-1.3`), `Image` (`muse-image-1.0`), `TTS` (`Google Cloud TTS` `vi-VN-Neural2`/`WaveNet`, `OpenAI-compatible Speech` và fallback `Windows SAPI5` / upload tay), đơn giá tài liệu và cơ chế trần ngân sách mặc định.
+- [x] **AC-S0-03:** Đã ghi rõ yêu cầu OAuth scope (`youtube.upload`, `youtube.readonly`), quy tắc `status.publishAt` (`privacyStatus="private"` + ISO-8601 UTC) và quy trình đối soát `Resumable Upload` của `YouTube Data API v3`.
+- [x] **AC-S0-04:** `ADR-04`, `ADR-06`, `ADR-07`, `ADR-08` trong [13_DECISIONS_AND_RISKS.md](../13_DECISIONS_AND_RISKS.md) đã được cập nhật quyết định kèm lý do.

@@ -1,6 +1,6 @@
 # SPEC 05 — Nghiên cứu Thị trường, Chiến lược, Analytics và Vòng lặp Học hỏi (Phase 4–5 / Gate G4 & G5 — P1)
 
-Trạng thái: **proposed (P1 upgrade — sau khi đạt Gate G3)** · Ngày cập nhật: 2026-12-05.
+Trạng thái: **implemented (verified-runtime offline across RE-01, RE-02, ST-01, AN-01, LE-01)** · Ngày cập nhật: 2026-12-06.
 Phạm vi: Triển khai vòng lặp cải tiến liên tục (`P1-01` → `P1-05`) sau khi luồng tạo và đăng video đầu tiên cho Kênh A đã chạy ổn định: thu thập bằng chứng thị trường/đối thủ hợp pháp, chấm điểm cơ hội (`Opportunity Score`) giải thích được, quản lý phiên bản chiến lược & lịch đăng (`StrategyVersion` & `Calendar`), chụp chỉ số hiệu quả theo thời gian (`Analytics Snapshots`) và đề xuất thử nghiệm/cập nhật `ChannelSkill v2` có con người phê duyệt.
 Requirements giải quyết: `RE-01`, `RE-02`, `ST-01`, `AN-01`, `LE-01`.
 Nguồn quyết định liên quan: [ARCHITECTURE_V4.md](../../ARCHITECTURE_V4.md), [PRODUCT_REQUIREMENTS.md](../../PRODUCT_REQUIREMENTS.md), [04_MODULE_DESIGN.md](../04_MODULE_DESIGN.md), [05_DATABASE_DESIGN.md](../05_DATABASE_DESIGN.md), [11_IMPLEMENTATION_ROADMAP.md](../11_IMPLEMENTATION_ROADMAP.md), [12_TASK_BACKLOG.md](../12_TASK_BACKLOG.md).
@@ -72,8 +72,8 @@ Theo đúng [05_DATABASE_DESIGN.md](../05_DATABASE_DESIGN.md):
 
 ## 5. Tiêu chí nghiệm thu (`Gate G4` & `Gate G5`)
 
-- [ ] **AC-S5-01 (`RE-01` — Dedup & Provenance):** Nhập hai lần cùng một nguồn video tham khảo trong một đợt research chỉ tạo 1 bản ghi chuẩn hóa và giữ đủ `source_ref` + `observed_at`; dữ liệu thiếu quyền/nguồn bị từ chối.
-- [ ] **AC-S5-02 (`RE-02` — Explainable Score & Missing Data):** Với đầu vào khuyết chỉ số tăng trưởng, bộ chấm điểm trả về bảng phân rã từng thành phần theo đúng `weights_version`, đánh dấu thành phần khuyết là `missing` và hạ `confidence`, không gán điểm ẩn.
-- [ ] **AC-S5-03 (`ST-01` — Strategy Versioning & Rollback):** Duyệt `StrategyVersion v1`, tạo `v2`, sau đó thực hiện rollback về quy tắc của `v1` bằng cách tạo và duyệt `v3`; các bản đã duyệt không bị sửa đè.
-- [ ] **AC-S5-04 (`AN-01` — `Missing != Zero`):** Khi API chỉ trả `views` mà chưa có `impressions_ctr`, DB lưu `impressions_ctr` với `value = NULL, availability = "missing"`, và hàm tổng hợp hiệu suất không tính bài đó là `0% CTR`.
-- [ ] **AC-S5-05 (`LE-01` — Cohort Age & No Auto-Activation):** Đề xuất học hỏi không gộp chung video mới đăng chưa đủ tuổi mẫu với video cũ mà không phân tầng; bấm chấp nhận đề xuất chỉ sinh `ChannelSkill` ở trạng thái `draft`, không tự đổi skill mặc định của kênh.
+- [x] **AC-S5-01 (`RE-01` — Dedup & Provenance):** Nhập hai lần cùng một nguồn video tham khảo trong một đợt research chỉ tạo 1 bản ghi chuẩn hóa và giữ đủ `source_ref` + `observed_at`; dữ liệu thiếu quyền/nguồn bị từ chối.
+- [x] **AC-S5-02 (`RE-02` — Explainable Score & Missing Data):** Với đầu vào khuyết chỉ số tăng trưởng, bộ chấm điểm trả về bảng phân rã từng thành phần theo đúng `weights_version`, đánh dấu thành phần khuyết là `missing` và hạ `confidence`, không gán điểm ẩn.
+- [x] **AC-S5-03 (`ST-01` — Strategy Versioning & Rollback):** Duyệt `StrategyVersion v1`, tạo `v2`, sau đó thực hiện rollback về quy tắc của `v1` bằng cách tạo và duyệt `v3`; các bản đã duyệt không bị sửa đè.
+- [x] **AC-S5-04 (`AN-01` — `Missing != Zero`):** Khi API chỉ trả `views` mà chưa có `impressions_ctr`, DB lưu `impressions_ctr` với `value = NULL, availability = "missing"`, và hàm tổng hợp hiệu suất không tính bài đó là `0% CTR`.
+- [x] **AC-S5-05 (`LE-01` — Cohort Age & No Auto-Activation):** Đề xuất học hỏi không gộp chung video mới đăng chưa đủ tuổi mẫu với video cũ mà không phân tầng; bấm chấp nhận đề xuất chỉ sinh `ChannelSkill` ở trạng thái `draft`, không tự đổi skill mặc định của kênh.
