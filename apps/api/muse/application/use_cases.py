@@ -28,9 +28,12 @@ from muse.infrastructure.providers.llm_adapters import ChannelAnalysisLlmPort
 from muse.infrastructure.secrets.secret_store import ProviderKey, SecretStoreService
 
 PROVIDER_CATALOG: dict[ProviderKey, list[str]] = {
-    "meta": ["muse-spark-1.3", "muse-ember-1.0", "muse-image-1.0"],
-    "tts": ["pending-validation-p0-02"],
-    "youtube": ["youtube-data-api-v3"],
+    "meta": ["gemini-2.5-flash", "gpt-4o-mini", "muse-spark-1.3", "imagen-3.0-generate-002", "gpt-image-1"],
+    "tts": ["vi-VN-Neural2-D", "vi-VN-Wavenet-C", "tts-1", "windows-sapi5"],
+    "youtube": ["youtube-data-api-v3", "youtube-analytics-v2"],
+    "youtube_token": ["oauth2-channel-token"],
+    "notify": ["webhook", "telegram-bot-api"],
+    "pexels": ["pexels-royalty-free-videos", "pexels-royalty-free-photos"],
 }
 
 
@@ -43,12 +46,69 @@ class SettingsUseCases:
         audit_repo: AuditRepository,
         queue_repo: JobQueueRepository,
         llm_adapter: ChannelAnalysisLlmPort,
+        default_runtime_backends: dict[str, str] | None = None,
     ) -> None:
         self.secret_store = secret_store
         self.settings_repo = settings_repo
         self.audit_repo = audit_repo
         self.queue_repo = queue_repo
         self.llm_adapter = llm_adapter
+        self.default_runtime_backends = default_runtime_backends or {
+            "llm_backend": "fake",
+            "llm_model": "",
+            "image_backend": "fake",
+            "tts_backend": "fake",
+            "tts_voice_name": "vi-VN-Neural2-D",
+            "youtube_backend": "fake",
+            "youtube_client_id": "",
+        }
+
+    def get_runtime_backends(self) -> dict[str, Any]:
+        stored, ver = self.settings_repo.get_setting("runtime_backends")
+        merged = {**self.default_runtime_backends, **(stored or {})}
+        merged["version"] = ver
+        return merged
+
+    def update_runtime_backends(
+        self,
+        *,
+        llm_backend: str,
+        llm_model: str = "",
+        image_backend: str,
+        tts_backend: str,
+        tts_voice_name: str = "vi-VN-Neural2-D",
+        youtube_backend: str,
+        youtube_client_id: str = "",
+        actor_id: str,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        if llm_backend not in ("fake", "meta", "openai", "gemini"):
+            raise ValidationDomainError("invalid_llm_backend", f"Unsupported llm_backend '{llm_backend}'.")
+        if image_backend not in ("fake", "meta", "openai", "gemini"):
+            raise ValidationDomainError("invalid_image_backend", f"Unsupported image_backend '{image_backend}'.")
+        if tts_backend not in ("fake", "windows_sapi", "google_cloud_tts", "openai_tts"):
+            raise ValidationDomainError("invalid_tts_backend", f"Unsupported tts_backend '{tts_backend}'.")
+        if youtube_backend not in ("fake", "official"):
+            raise ValidationDomainError("invalid_youtube_backend", f"Unsupported youtube_backend '{youtube_backend}'.")
+
+        val = {
+            "llm_backend": llm_backend,
+            "llm_model": llm_model.strip()[:120],
+            "image_backend": image_backend,
+            "tts_backend": tts_backend,
+            "tts_voice_name": (tts_voice_name.strip() or "vi-VN-Neural2-D")[:120],
+            "youtube_backend": youtube_backend,
+            "youtube_client_id": youtube_client_id.strip()[:240],
+        }
+        self.settings_repo.upsert_setting(
+            key="runtime_backends",
+            value=val,
+            expected_version=None,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+            audit_action="runtime_backends_updated",
+        )
+        return self.get_runtime_backends()
 
     def list_providers(self) -> list[dict[str, Any]]:
         verifications, _ = self.settings_repo.get_setting("provider_verifications")
@@ -240,10 +300,19 @@ class SettingsUseCases:
         }
 
     def _single_provider_view(self, provider: ProviderKey) -> dict[str, Any]:
-        for item in self.list_providers():
-            if item["provider"] == provider:
-                return item
-        raise RuntimeError(f"Unknown provider {provider}")
+        verifications, _ = self.settings_repo.get_setting("provider_verifications")
+        verif_map = verifications or {}
+        st = self.secret_store.get_status(provider)
+        v_info = verif_map.get(provider, {})
+        return {
+            "provider": provider,
+            "configured": st.configured,
+            "source": st.source,
+            "writable": st.writable,
+            "models": PROVIDER_CATALOG[provider],
+            "verification_status": v_info.get("status", "unverified") if st.configured else "unverified",
+            "last_verified_at": v_info.get("verified_at") if st.configured else None,
+        }
 
 
 class ChannelsAndSkillsUseCases:

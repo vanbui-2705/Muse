@@ -14,6 +14,7 @@ from muse.infrastructure.media.ffmpeg_tools import synthesize_fixture_png_1080x1
 from muse.infrastructure.providers.llm_adapters import UsageMetric
 from muse.infrastructure.secrets.secret_store import SecretStoreService
 
+ImageBackendKind = Literal["fake", "meta", "openai", "gemini"]
 TtsBackendKind = Literal["fake", "windows_sapi", "google_cloud_tts", "openai_tts"]
 
 
@@ -272,28 +273,136 @@ class WindowsSapiTtsAdapter:
         return wav_bytes, "audio/wav", metric
 
 
-class MetaImageAndConfigurableTtsAdapter:
-    """Combines configurable Image backend (fake | meta) and configurable TTS backend (fake | windows_sapi | google_cloud_tts | openai_tts)."""
+def _detect_valid_image_mime(img_bytes: bytes) -> str:
+    """Verifies PNG or JPEG magic bytes before trusting provider output (SPEC_12 / AC-S12-01)."""
+    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if img_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    raise ProviderCallError("invalid_output", "Image provider payload lacked valid PNG/JPEG magic bytes.")
+
+
+class OpenAiCompatibleImageAdapter:
+    """Official OpenAI DALL-E / Google Gemini Imagen OpenAI-compatible /images/generations adapter (SPEC_12)."""
 
     def __init__(
         self,
         secret_store: SecretStoreService,
         *,
-        image_backend: Literal["fake", "meta"] = "fake",
-        tts_backend: TtsBackendKind = "fake",
-        meta_base_url: str = "https://api.meta.ai/v1",
-        tts_voice_name: str = "vi-VN-Neural2-D",
-        openai_tts_base_url: str = "https://api.openai.com/v1",
+        base_url: str = "https://api.openai.com/v1",
+        provider_label: Literal["openai", "gemini"] = "openai",
+        default_model: str = "gpt-image-1",
         timeout_seconds: float = 45.0,
         http_transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._secrets = secret_store
-        self.image_backend = image_backend
-        self.tts_backend = tts_backend
+        self.base_url = base_url.rstrip("/")
+        self.provider_label = provider_label
+        self.default_model = default_model
+        self.timeout_seconds = timeout_seconds
+        self.transport = http_transport
+
+    def generate(self, *, prompt: str, model_id: str | None = None) -> tuple[bytes, str, UsageMetric]:
+        api_key = self._secrets.get_secret("meta")
+        if not api_key:
+            raise ProviderCallError("auth", f"{self.provider_label} image generation credential is not configured.")
+
+        chosen_model = (
+            self.default_model
+            if not model_id or model_id.startswith("muse-image")
+            else model_id
+        )
+        try:
+            with httpx.Client(timeout=self.timeout_seconds, transport=self.transport) as client:
+                resp = client.post(
+                    f"{self.base_url}/images/generations",
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": chosen_model,
+                        "prompt": prompt,
+                        "size": "1024x1792",
+                        "response_format": "b64_json",
+                        "n": 1,
+                    },
+                )
+        except httpx.TimeoutException as exc:
+            raise ProviderCallError("timeout", f"{self.provider_label} image generation timed out.") from exc
+        except httpx.RequestError as exc:
+            raise ProviderCallError("unavailable", f"{self.provider_label} image network error: {type(exc).__name__}") from exc
+
+        if resp.status_code in (401, 403):
+            raise ProviderCallError("auth", f"{self.provider_label} image API rejected credentials (HTTP {resp.status_code}).")
+        if resp.status_code == 429:
+            raise ProviderCallError("rate_limited", f"{self.provider_label} image API rate limited (HTTP 429).")
+        if resp.status_code >= 500:
+            raise ProviderCallError("unavailable", f"{self.provider_label} image API server error (HTTP {resp.status_code}).")
+        if resp.status_code >= 400:
+            raise ProviderCallError("invalid_output", f"{self.provider_label} image API bad request (HTTP {resp.status_code}).")
+
+        try:
+            b64_str = resp.json()["data"][0]["b64_json"]
+            img_bytes = base64.b64decode(b64_str)
+        except Exception as exc:
+            raise ProviderCallError("invalid_output", f"{self.provider_label} image API missing valid b64_json.") from exc
+
+        mime = _detect_valid_image_mime(img_bytes)
+        metric = UsageMetric(
+            provider_call_id=new_id("imgcall"),
+            provider=self.provider_label,
+            model=chosen_model,
+            input_tokens=len(prompt.split()),
+            output_tokens=1,
+            estimated_cost_minor=4,
+        )
+        return img_bytes, mime, metric
+
+
+class MetaImageAndConfigurableTtsAdapter:
+    """Combines configurable Image backend (fake | meta | openai | gemini) and TTS backend (fake | windows_sapi | google_cloud_tts | openai_tts)."""
+
+    def __init__(
+        self,
+        secret_store: SecretStoreService,
+        *,
+        image_backend: ImageBackendKind = "fake",
+        tts_backend: TtsBackendKind = "fake",
+        meta_base_url: str = "https://api.meta.ai/v1",
+        openai_image_base_url: str = "https://api.openai.com/v1",
+        gemini_image_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai",
+        tts_voice_name: str = "vi-VN-Neural2-D",
+        openai_tts_base_url: str = "https://api.openai.com/v1",
+        runtime_getter: object | None = None,
+        timeout_seconds: float = 45.0,
+        http_transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._secrets = secret_store
+        self._default_image_backend: ImageBackendKind = image_backend
+        self._default_tts_backend: TtsBackendKind = tts_backend
+        self._default_tts_voice = tts_voice_name
+        self._runtime_getter = runtime_getter
         self._base_url = meta_base_url.rstrip("/")
         self._timeout = timeout_seconds
         self._transport = http_transport
         self._fake = FakeMediaSynthesisAdapter()
+        self._openai_img = OpenAiCompatibleImageAdapter(
+            secret_store,
+            base_url=openai_image_base_url,
+            provider_label="openai",
+            default_model="gpt-image-1",
+            timeout_seconds=timeout_seconds,
+            http_transport=http_transport,
+        )
+        self._gemini_img = OpenAiCompatibleImageAdapter(
+            secret_store,
+            base_url=gemini_image_base_url,
+            provider_label="gemini",
+            default_model="imagen-3.0-generate-002",
+            timeout_seconds=timeout_seconds,
+            http_transport=http_transport,
+        )
         self._google_tts = GoogleCloudTtsAdapter(
             secret_store,
             voice_name=tts_voice_name,
@@ -308,6 +417,20 @@ class MetaImageAndConfigurableTtsAdapter:
         )
         self._sapi_tts = WindowsSapiTtsAdapter()
 
+    @property
+    def image_backend(self) -> ImageBackendKind:
+        if callable(self._runtime_getter):
+            rt = self._runtime_getter()
+            return rt.get("image_backend") or self._default_image_backend
+        return self._default_image_backend
+
+    @property
+    def tts_backend(self) -> TtsBackendKind:
+        if callable(self._runtime_getter):
+            rt = self._runtime_getter()
+            return rt.get("tts_backend") or self._default_tts_backend
+        return self._default_tts_backend
+
     def generate_scene_image(
         self,
         *,
@@ -317,6 +440,10 @@ class MetaImageAndConfigurableTtsAdapter:
     ) -> tuple[bytes, str, UsageMetric]:
         if self.image_backend == "fake":
             return self._fake.generate_scene_image(scene_sequence=scene_sequence, prompt=prompt, model_id=model_id)
+        if self.image_backend == "openai":
+            return self._openai_img.generate(prompt=prompt, model_id=model_id)
+        if self.image_backend == "gemini":
+            return self._gemini_img.generate(prompt=prompt, model_id=model_id)
 
         api_key = self._secrets.get_secret("meta")
         if not api_key:
@@ -376,9 +503,15 @@ class MetaImageAndConfigurableTtsAdapter:
         spoken_text: str,
         language: str = "vi",
     ) -> tuple[bytes, str, UsageMetric]:
+        voice_override = ""
+        if callable(self._runtime_getter):
+            voice_override = str(self._runtime_getter().get("tts_voice_name") or "").strip()
         if self.tts_backend == "google_cloud_tts":
+            self._google_tts.voice_name = voice_override or self._default_tts_voice or "vi-VN-Neural2-D"
             return self._google_tts.synthesize(spoken_text=spoken_text, language=language)
         if self.tts_backend == "openai_tts":
+            if voice_override and not voice_override.startswith("vi-VN"):
+                self._openai_tts.voice_name = voice_override
             return self._openai_tts.synthesize(spoken_text=spoken_text)
         if self.tts_backend == "windows_sapi":
             return self._sapi_tts.synthesize(spoken_text=spoken_text)

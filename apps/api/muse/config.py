@@ -41,13 +41,18 @@ class AppConfig(BaseSettings):
     secret_backend: Literal["windows_credman", "memory"] = Field(
         default="windows_credman", alias="MUSE_SECRET_BACKEND"
     )
-    llm_backend: Literal["fake", "meta"] = Field(default="fake", alias="MUSE_LLM_BACKEND")
-    image_backend: Literal["fake", "meta"] = Field(default="fake", alias="MUSE_IMAGE_BACKEND")
+    llm_backend: Literal["fake", "meta", "openai", "gemini"] = Field(default="fake", alias="MUSE_LLM_BACKEND")
+    image_backend: Literal["fake", "meta", "openai", "gemini"] = Field(default="fake", alias="MUSE_IMAGE_BACKEND")
     tts_backend: Literal["fake", "windows_sapi", "google_cloud_tts", "openai_tts"] = Field(
         default="fake", alias="MUSE_TTS_BACKEND"
     )
     youtube_backend: Literal["fake", "official"] = Field(default="fake", alias="MUSE_YOUTUBE_BACKEND")
     meta_base_url: str = Field(default="https://api.meta.ai/v1", alias="MUSE_META_BASE_URL")
+    openai_llm_base_url: str = Field(default="https://api.openai.com/v1", alias="MUSE_OPENAI_LLM_BASE_URL")
+    gemini_llm_base_url: str = Field(
+        default="https://generativelanguage.googleapis.com/v1beta/openai",
+        alias="MUSE_GEMINI_LLM_BASE_URL",
+    )
     tts_voice_name: str = Field(default="vi-VN-Neural2-D", alias="MUSE_TTS_VOICE_NAME")
     openai_tts_base_url: str = Field(default="https://api.openai.com/v1", alias="MUSE_OPENAI_TTS_BASE_URL")
     youtube_client_id: str = Field(default="", alias="MUSE_YOUTUBE_CLIENT_ID")

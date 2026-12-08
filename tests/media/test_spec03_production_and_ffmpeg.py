@@ -184,7 +184,8 @@ def test_ac_s3_01_02_03_04_05_full_production_real_ffmpeg_qa_approval_and_export
     assert exp_resp.headers["content-type"] == "application/zip"
     with zipfile.ZipFile(io.BytesIO(exp_resp.content), "r") as zf:
         names = set(zf.namelist())
-        assert names == {"video.mp4", "metadata.json", "provenance.json"}
+        assert {"video.mp4", "metadata.json", "provenance.json"}.issubset(names)
+        assert "thumbnail.png" in names
         exported_meta = json.loads(zf.read("metadata.json").decode("utf-8"))
         assert exported_meta["render_hash"] == art["render_hash"]
 

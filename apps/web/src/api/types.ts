@@ -1,4 +1,4 @@
-export type ProviderKey = "meta" | "tts" | "youtube";
+export type ProviderKey = "meta" | "tts" | "youtube" | "notify" | "pexels";
 export type SecretSource = "secret_store" | "env" | "none";
 export type VerificationStatus = "unverified" | "ok" | "failed";
 export type RightsBasis = "owned_channel_manual" | "owned_channel_api" | "user_created";
@@ -45,6 +45,18 @@ export interface BudgetSettings {
   currency: string;
   version: number;
   etag: string;
+}
+
+export interface RuntimeBackendsSettings {
+  llm_backend: "fake" | "gemini" | "openai" | "meta";
+  llm_model: string;
+  image_backend: "fake" | "gemini" | "openai" | "meta";
+  tts_backend: "fake" | "windows_sapi" | "google_cloud_tts" | "openai_tts";
+  tts_voice_name: string;
+  youtube_backend: "fake" | "official";
+  youtube_client_id: string;
+  oauth_redirect_uri?: string;
+  version?: number;
 }
 
 export interface ChannelProfile {
@@ -361,6 +373,8 @@ export interface RenderArtifactRecord {
   project_id?: string;
   manifest_id: string;
   asset_id: string;
+  thumbnail_asset_id?: string | null;
+  thumbnail_url?: string | null;
   size_bytes?: number;
   render_hash: string;
   qa_status: "pending" | "passed" | "failed";
@@ -577,4 +591,121 @@ export interface BackupVerifyResult {
   restored_table_counts: Record<string, number>;
   verified_files_count: number;
   mismatches: string[];
+}
+
+// --- SPEC_08..10: Workflow Pack Studio, A/B Eval & Global Asset Library ---
+export interface WorkflowPackInfo {
+  workflow_id: string;
+  version: string;
+  sha256: string;
+  source: string;
+  override_version: number | null;
+  default_tunables: Record<string, unknown>;
+  active_tunables: Record<string, unknown>;
+}
+
+export interface WorkflowEvalTopicResult {
+  topic: string;
+  baseline: {
+    estimated_seconds: number;
+    within_skill_duration: boolean;
+    rubric_score: number;
+    rubric_passed: boolean;
+    cost_minor: number;
+  };
+  candidate: {
+    estimated_seconds: number;
+    within_skill_duration: boolean;
+    rubric_score: number;
+    rubric_passed: boolean;
+    cost_minor: number;
+  };
+}
+
+export interface WorkflowEvalRunRecord {
+  eval_id: string;
+  workflow_id: string;
+  channel_id: string;
+  recommendation: "adopt_candidate" | "keep_baseline";
+  baseline_tunables?: Record<string, unknown>;
+  candidate_tunables?: Record<string, unknown>;
+  summary: {
+    baseline_pass_rate: string;
+    candidate_pass_rate: string;
+    topics: WorkflowEvalTopicResult[];
+  };
+  created_at: string;
+}
+
+export interface GlobalAssetRecord extends MediaAssetRecord {
+  channel_id: string | null;
+  project_topic: string | null;
+  ref_count: number;
+  deletable: boolean;
+}
+
+// --- SPEC_11 & SPEC_13: Topic Ideation & Operator Notifications ---
+export interface TopicIdeaProposal {
+  id: string;
+  channel_id: string;
+  skill_version_id: string;
+  strategy_version_id: string | null;
+  title: string;
+  hook_opening: string;
+  content_pillar: string;
+  rationale: string;
+  estimated_fit_score: number;
+  created_project_id: string | null;
+  created_at: string;
+}
+
+export interface NotificationSettingsPublic {
+  enabled: boolean;
+  channel_type: "webhook" | "telegram";
+  telegram_chat_id: string;
+  events: string[];
+  secret_configured: boolean;
+  secret_source: SecretSource;
+  secret_writable: boolean;
+}
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  event_kind: string;
+  channel_type: "webhook" | "telegram";
+  status: "sent" | "failed" | "skipped";
+  entity_id: string;
+  summary: string;
+  error_message: string | null;
+  created_at: string;
+}
+
+// --- SPEC_14: Zero-Token Smart Video Editor, Long-to-Shorts Clipper & Stock B-Roll ---
+export type ReframeLayoutMode = "blur_canvas_16x9" | "split_top_bottom" | "center_crop";
+
+export interface HighlightCandidate {
+  start_ms: number;
+  end_ms: number;
+  duration_seconds: number;
+  hook_preview: string;
+  transcript_excerpt: string;
+  score: number;
+  reasons: string[];
+}
+
+export interface HighlightScanResult {
+  ai_tokens_used: number;
+  total_cues_parsed: number;
+  highlights: HighlightCandidate[];
+  cues: Array<{ index: number; start_ms: number; end_ms: number; text: string }>;
+}
+
+export interface SmartEditRenderResult {
+  artifact: RenderArtifactRecord;
+  stats: {
+    input_duration_ms: number;
+    output_duration_ms: number;
+    silences_removed_count: number;
+  };
+  ai_tokens_used: number;
 }

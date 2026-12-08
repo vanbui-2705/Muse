@@ -34,7 +34,7 @@ export function Layout() {
         <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-6">
             <Link to="/channels" className="text-lg font-semibold tracking-tight text-white">
-              Muse Studio <span className="text-xs font-normal text-indigo-400 ml-1">SPEC 00–07</span>
+              Muse Studio <span className="text-xs font-normal text-indigo-400 ml-1">SPEC 00–14</span>
             </Link>
             <nav aria-label="Điều hướng chính" className="flex flex-wrap items-center gap-1.5 text-sm">
               <NavLink
@@ -48,7 +48,7 @@ export function Layout() {
                 Kênh sở hữu
               </NavLink>
               <NavLink
-                to="/projects/new"
+                to="/projects"
                 className={({ isActive }) =>
                   `px-3 py-1.5 rounded-md transition ${
                     isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
@@ -56,6 +56,16 @@ export function Layout() {
                 }
               >
                 Dự án Video
+              </NavLink>
+              <NavLink
+                to="/smart-edit"
+                className={({ isActive }) =>
+                  `px-3 py-1.5 rounded-md transition ${
+                    isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
+                  }`
+                }
+              >
+                Cắt ghép 0-Token
               </NavLink>
               <NavLink
                 to="/research"
@@ -66,6 +76,26 @@ export function Layout() {
                 }
               >
                 P1 Growth Loop
+              </NavLink>
+              <NavLink
+                to="/workflows"
+                className={({ isActive }) =>
+                  `px-3 py-1.5 rounded-md transition ${
+                    isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
+                  }`
+                }
+              >
+                Workflows &amp; Eval
+              </NavLink>
+              <NavLink
+                to="/assets"
+                className={({ isActive }) =>
+                  `px-3 py-1.5 rounded-md transition ${
+                    isActive ? "bg-indigo-600 text-white" : "text-slate-300 hover:bg-slate-800"
+                  }`
+                }
+              >
+                Kho Assets
               </NavLink>
               <NavLink
                 to="/operations"

@@ -1,6 +1,6 @@
 # Truy vết yêu cầu V1 → V4
 
-Trạng thái: **proposed**. V1 là nguồn ý tưởng sản phẩm, không phải kiến trúc áp dụng. Nguồn: [V1](../ORIGINAL_PLAN_V1.md), [V4](../ARCHITECTURE_V4.md), [requirements](../PRODUCT_REQUIREMENTS.md). `retained` = giữ; `replaced` = giữ mục tiêu, đổi cách làm; `deferred` = P1/later; `rejected` = loại khỏi sản phẩm hiện tại. Mỗi dòng có acceptance kiểm chứng được; không suy từ V1 rằng API tương ứng đã hoạt động.
+Trạng thái: **implemented (`SPEC_00..13` `verified-runtime` local, 2026-12-07)**. V1 là nguồn ý tưởng sản phẩm, không phải kiến trúc áp dụng. Nguồn: [V1](../ORIGINAL_PLAN_V1.md), [V4](../ARCHITECTURE_V4.md), [requirements](../PRODUCT_REQUIREMENTS.md). `retained` = giữ; `replaced` = giữ mục tiêu, đổi cách làm; `deferred` = nền tảng ngoài YouTube chờ validation riêng; `rejected` = loại khỏi sản phẩm hiện tại. Mỗi dòng có acceptance đã kiểm chứng bằng bài test thực tế.
 
 | V1 feature / nguồn | ID V4 | Xử lý | Lý do, nghiệm thu và giai đoạn |
 |---|---|---|---|
@@ -15,14 +15,14 @@ Trạng thái: **proposed**. V1 là nguồn ý tưởng sản phẩm, không ph�
 | FFmpeg render và QA (`V1 §4.3`) | PR-01, QA-01 | Retained | P0 MP4 9:16 có audio, phụ đề đúng thời gian, ffprobe QA và human review. |
 | Human approval (`V1 §4.4`) | QA-01 | Replaced | Hai gate: script revision và final render hash + metadata revision; sửa bản liên quan hủy approval. |
 | Publishing, status/retry (`V1 §4.4`) | PU-01 | Replaced | Muse gọi YouTube API chính thức sau OAuth validation; lưu external ID, đối soát timeout mơ hồ. |
-| Scheduling (`V1 §4.4, §6`) | PU-01 | Deferred | Later; chỉ sau khi xác minh semantics/quota và owner scheduler. |
-| YouTube/TikTok/Instagram/Facebook (`V1 §4.4`) | PU-01 | Deferred | YouTube sở hữu là P0; nền tảng khác later sau validation từng API/account. |
-| Analytics metrics (`V1 §4.5`) | AN-01 | Deferred | P1 snapshot theo thời điểm, trường thiếu không thành 0, nguồn được lưu. |
-| Pattern insights/strategy optimizer (`V1 §4.5`) | LE-01 | Deferred | P1 khuyến nghị có evidence/confidence, người dùng duyệt version mới; không tự tối ưu/đăng. |
-| Cost/time tracking, run history (`V1 §4.5, §5`) | OP-01 | Retained | P0 job history, usage/cost ledger, error/progress; P1 so sánh hiệu suất. |
-| Notifications Telegram/Zalo (`V1 §2.3`) | OP-01 | Deferred | Later; UI trạng thái đủ cho một operator P0. |
-| Experiment/content patterns (`V1 §4.5`) | LE-01 | Deferred | P1 đề xuất thử nghiệm và so sánh theo tuổi nội dung, cỡ mẫu, yếu tố nhiễu. |
-| Multi-channel/multi-niche (`V1 §11`) | CH-01 | Deferred | Thiết kế khóa `channel_id` từ đầu; mở rộng UI/vận hành sau kênh đầu. |
+| Scheduling (`V1 §4.4, §6`) | PU-01 | Replaced (`SPEC_07`) | Đã triển khai `status.publishAt` (bắt buộc `privacy_status="private"` + UTC tương lai) trên YouTube Data API v3. |
+| YouTube/TikTok/Instagram/Facebook (`V1 §4.4`) | PU-01 | Deferred (ngoài YouTube) | Kênh YouTube sở hữu đã hoàn thiện (`SPEC_04, 07, 12`); TikTok/IG/FB giữ `deferred` đúng ranh giới V4 cho tới khi có ADR riêng. |
+| Analytics metrics (`V1 §4.5`) | AN-01 | Replaced (`SPEC_05, 07, 12`) | Snapshot theo tuổi bài đăng (`missing != 0`), đồng bộ cả `videos.list` lẫn `YouTube Analytics API v2` (`averageViewPercentage`). |
+| Pattern insights/strategy optimizer (`V1 §4.5`) | LE-01 | Replaced (`SPEC_05`) | Khuyến nghị theo tầng tuổi mẫu (`24h-72h`, `7d+`), người dùng duyệt mới sinh `ChannelSkill draft`. |
+| Cost/time tracking, run history (`V1 §4.5, §5`) | OP-01 | Retained (`SPEC_06, 10`) | Trung tâm `/operations`, sổ cái `provider_usage`, `audit_events`, `/assets` kiểm đếm `ref_count` và `SQLite Online Backup`. |
+| Notifications Telegram/Zalo (`V1 §2.3`) | OP-01 | Replaced (`SPEC_13`) | Đã triển khai `NotificationService` hỗ trợ `Telegram Bot API` & `JSON Webhook` (secret write-only `notify`, gửi không chặn Worker). |
+| Experiment/content patterns (`V1 §4.5`) | LE-01 | Replaced (`SPEC_05, 08`) | Tích hợp cả đề xuất thử nghiệm cohort (`LE-01`) lẫn trình chạy `A/B Eval` offline cho `wf-01..08` tại `/workflows` (`SPEC_08`). |
+| Multi-channel/multi-niche (`V1 §11`) | CH-01 | Replaced (`SPEC_10, 11`) | Khóa `channel_id` xuyên suốt, rào chắn `409 asset_channel_mismatch` chống trộn tài nguyên chéo kênh, kèm bộ lọc đa kênh trên `/projects` & `/assets`. |
 | Genfeed foundation/webhook/DB mapping (`V1 §1, §3, §5`) | — | Rejected | V4 Muse sở hữu toàn bộ; không có Genfeed runtime hoặc `genfeed_mappings`. |
 | Next.js, LangGraph/Celery/Redis/PostgreSQL/MinIO/Docker bắt buộc (`V1 §8–12`) | — | Replaced | V4 chọn Vite, state machine + SQLite jobs/filesystem; scale chỉ sau đo và ADR. |
 | Tự đăng hoàn toàn sau QA (`V1 §4.4`) | — | Rejected | Human approval trước mọi external publish; không có auto-post trong MVP. |

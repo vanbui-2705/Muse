@@ -453,10 +453,18 @@ class ProjectsAndApprovalsRepository:
                 "SELECT * FROM qa_reports WHERE render_artifact_id = ?",
                 (art_row["id"],),
             ).fetchone()
+            art_keys = art_row.keys()
+            thumb_id = art_row["thumbnail_asset_id"] if "thumbnail_asset_id" in art_keys else None
             latest_render_artifact = {
                 "id": art_row["id"],
                 "manifest_id": art_row["manifest_id"],
                 "asset_id": art_row["asset_id"],
+                "thumbnail_asset_id": thumb_id,
+                "thumbnail_url": (
+                    f"/api/v1/projects/{pr_id}/artifacts/{art_row['id']}/thumbnail"
+                    if thumb_id
+                    else None
+                ),
                 "render_hash": art_row["render_hash"],
                 "qa_status": art_row["qa_status"],
                 "qa_report": (

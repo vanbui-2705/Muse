@@ -7,7 +7,7 @@ import secrets
 from typing import Any
 
 from muse.application.workflow_loader import WorkflowPackLoader
-from muse.domains.common import ConflictDomainError, ValidationDomainError, new_id, utc_now_iso
+from muse.domains.common import ConflictDomainError, ProviderCallError, ValidationDomainError, new_id, utc_now_iso
 from muse.domains.publishing import (
     OperatorResolution,
     PrivacyStatus,
@@ -64,7 +64,12 @@ class PublishingUseCases:
             code_challenge=challenge,
             redirect_uri=self.redirect_uri,
         )
-        return {"authorization_url": auth_url, "state": state}
+        is_official = getattr(self.youtube_adapter, "is_official", "client_id=" in auth_url)
+        return {
+            "authorization_url": auth_url,
+            "state": state,
+            "mode": "official" if is_official else "fake",
+        }
 
     def complete_channel_oauth(
         self,
@@ -78,10 +83,44 @@ class PublishingUseCases:
         consumed = self.publishing_repo.consume_oauth_state(state)
         if consumed["channel_id"] != channel_id:
             raise ConflictDomainError("oauth_channel_state_mismatch", "OAuth state belongs to a different channel.")
-
-        bundle = self.youtube_adapter.exchange_code(
+        return self._finish_oauth_exchange(
+            channel_id=channel_id,
             code=code,
             code_verifier=consumed["code_verifier"],
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+        )
+
+    def complete_channel_oauth_by_state(
+        self,
+        *,
+        code: str,
+        state: str,
+        actor_id: str,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        """Handles fixed Google Cloud Console Redirect URI `/api/v1/channels/oauth/callback?code=...&state=...`."""
+        consumed = self.publishing_repo.consume_oauth_state(state)
+        return self._finish_oauth_exchange(
+            channel_id=consumed["channel_id"],
+            code=code,
+            code_verifier=consumed["code_verifier"],
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+        )
+
+    def _finish_oauth_exchange(
+        self,
+        *,
+        channel_id: str,
+        code: str,
+        code_verifier: str,
+        actor_id: str,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        bundle = self.youtube_adapter.exchange_code(
+            code=code,
+            code_verifier=code_verifier,
             redirect_uri=self.redirect_uri,
         )
         self.publishing_repo.mark_channel_connected(
@@ -90,7 +129,7 @@ class PublishingUseCases:
             actor_id=actor_id,
             correlation_id=correlation_id,
         )
-        # Store serialized token bundle in server-side secret store (never in SQLite!)
+        # Store OAuth token bundle in dedicated 'youtube_token' secret slot so 'youtube' (Client Secret) is NEVER overwritten!
         token_json = json.dumps(
             {
                 "access_token": bundle.access_token,
@@ -99,20 +138,30 @@ class PublishingUseCases:
                 "channel_title": bundle.channel_title,
             }
         )
-        self.secret_store.set_secret("youtube", token_json)
+        self.secret_store.set_secret("youtube_token", token_json)
         return self.channels_repo.get_channel(channel_id)
 
     def read_stored_youtube_token(self) -> dict[str, str] | None:
-        raw = self.secret_store.get_secret("youtube")
-        if not raw:
-            return None
-        try:
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict) and parsed.get("access_token"):
-                return {k: str(v) for k, v in parsed.items()}
-        except ValueError:
-            pass
+        for slot in ("youtube_token", "youtube"):
+            raw = self.secret_store.get_secret(slot)  # type: ignore[arg-type]
+            if not raw:
+                continue
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict) and parsed.get("access_token"):
+                    return {k: str(v) for k, v in parsed.items()}
+            except ValueError:
+                continue
         return None
+
+    def refresh_stored_youtube_token_if_possible(self) -> dict[str, str] | None:
+        current = self.read_stored_youtube_token()
+        if not current or not current.get("refresh_token"):
+            return None
+        new_access = self.youtube_adapter.refresh_access_token(refresh_token=current["refresh_token"])
+        updated = {**current, "access_token": new_access}
+        self.secret_store.set_secret("youtube_token", json.dumps(updated))
+        return updated
 
     def check_preflight_for_project(
         self,
@@ -236,7 +285,17 @@ class PublishingUseCases:
                 "channel_not_connected",
                 "Connect owned YouTube channel OAuth before syncing videos.",
             )
-        remote_videos = self.youtube_adapter.list_owned_channel_videos(access_token=yt_tok["access_token"])
+        try:
+            remote_videos = self.youtube_adapter.list_owned_channel_videos(access_token=yt_tok["access_token"])
+        except ProviderCallError as exc:
+            if exc.code == "auth":
+                refreshed = self.refresh_stored_youtube_token_if_possible()
+                if refreshed:
+                    remote_videos = self.youtube_adapter.list_owned_channel_videos(access_token=refreshed["access_token"])
+                else:
+                    raise
+            else:
+                raise
         imported: list[dict[str, Any]] = []
         skipped = 0
         for v in remote_videos:

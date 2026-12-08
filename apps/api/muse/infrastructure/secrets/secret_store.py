@@ -11,13 +11,16 @@ from typing import Literal, Protocol
 from muse.domains.common import ConflictDomainError, ValidationDomainError
 from muse.logging_utils import GLOBAL_REDACTOR
 
-ProviderKey = Literal["meta", "tts", "youtube"]
+ProviderKey = Literal["meta", "tts", "youtube", "youtube_token", "notify", "pexels"]
 SecretSource = Literal["secret_store", "env", "none"]
 
 PROVIDER_ENV_VARS: dict[ProviderKey, tuple[str, ...]] = {
-    "meta": ("MODEL_API_KEY", "MUSE_META_API_KEY"),
+    "meta": ("MODEL_API_KEY", "MUSE_META_API_KEY", "MUSE_LLM_API_KEY"),
     "tts": ("MUSE_TTS_API_KEY",),
     "youtube": ("MUSE_YOUTUBE_CLIENT_SECRET",),
+    "youtube_token": (),
+    "notify": ("MUSE_NOTIFY_SECRET",),
+    "pexels": ("MUSE_PEXELS_API_KEY",),
 }
 
 

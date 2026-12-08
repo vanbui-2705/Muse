@@ -7,7 +7,7 @@ from typing import Any, AsyncIterator
 from fastapi import APIRouter, FastAPI, File, Form, Header, Query, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from muse.api.schemas import (
     ApproveSkillVersionRequest,
@@ -25,19 +25,27 @@ from muse.api.schemas import (
     CredentialUpdateRequest,
     EvaluateOpportunityScoreRequest,
     ExportPackageRequest,
+    FetchStockBrollRequest,
     FinalApprovalRequest,
+    GenerateIdeaProposalsRequest,
+    HighlightScanRequest,
     PatchSkillVersionRequest,
     PublishVideoRequest,
     RecommendationDecisionRequest,
     ReconcilePublishRequest,
+    RunWorkflowAbEvalRequest,
     ScriptApprovalRequest,
     SetProjectBgmRequest,
+    SmartEditRenderRequest,
     SyncAnalyticsSnapshotsRequest,
     SyncYouTubeMetricsRequest,
     TriggerAnalysisRequest,
     TriggerManifestRequest,
     TriggerRenderRequest,
     TriggerScriptRunRequest,
+    UpdateNotificationSettingsRequest,
+    UpdateRuntimeBackendsRequest,
+    UpdateWorkflowTunablesRequest,
     VerifyProviderRequest,
 )
 from muse.container import AppContainer, build_container
@@ -159,19 +167,43 @@ def create_app(
     def get_health() -> dict[str, Any]:
         c: AppContainer = app.state.container
         disk = c.ops_uc.get_storage_telemetry()
+        rt = c.settings_uc.get_runtime_backends()
         return {
             "db_ok": c.db.check_health(),
             "media_root_ok": c.file_store.check_health(),
             "worker_recent_heartbeat": c.queue_repo.has_recent_worker_heartbeat(),
             "disk_free_bytes": disk["disk_free_bytes"],
             "storage_used_bytes": disk["storage_used_bytes"],
-            "llm_backend": c.config.llm_backend,
-            "image_backend": c.config.image_backend,
-            "tts_backend": c.config.tts_backend,
-            "youtube_backend": c.config.youtube_backend,
+            "llm_backend": rt["llm_backend"],
+            "image_backend": rt["image_backend"],
+            "tts_backend": rt["tts_backend"],
+            "youtube_backend": rt["youtube_backend"],
         }
 
-    # --- Settings & Write-only Provider Credentials ---
+    # --- Settings, Runtime Backends & Write-only Provider Credentials ---
+    @router.get("/settings/runtime-backends")
+    def get_runtime_backends() -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        rt = c.settings_uc.get_runtime_backends()
+        rt["oauth_redirect_uri"] = c.config.youtube_redirect_uri
+        return rt
+
+    @router.put("/settings/runtime-backends")
+    def put_runtime_backends(body: UpdateRuntimeBackendsRequest) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        rt = c.settings_uc.update_runtime_backends(
+            llm_backend=body.llm_backend,
+            llm_model=body.llm_model,
+            image_backend=body.image_backend,
+            tts_backend=body.tts_backend,
+            tts_voice_name=body.tts_voice_name,
+            youtube_backend=body.youtube_backend,
+            youtube_client_id=body.youtube_client_id,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+        rt["oauth_redirect_uri"] = c.config.youtube_redirect_uri
+        return rt
     @router.get("/settings/providers")
     def list_providers() -> dict[str, Any]:
         c: AppContainer = app.state.container
@@ -556,6 +588,17 @@ def create_app(
         mp4_path = c.file_store.resolve_safe_relative(str(artifact["relative_path"]))
         return FileResponse(mp4_path, media_type="video/mp4", filename=f"{artifact_id}.mp4")
 
+    @router.get("/projects/{project_id}/artifacts/{artifact_id}/thumbnail")
+    def stream_project_artifact_thumbnail(project_id: str, artifact_id: str) -> FileResponse:
+        c: AppContainer = app.state.container
+        artifact = c.production_repo.get_render_artifact(artifact_id)
+        if artifact["project_id"] != project_id:
+            raise ConflictDomainError("artifact_project_mismatch", "Artifact belongs to another project.")
+        if not artifact.get("thumbnail_relative_path"):
+            raise ConflictDomainError("thumbnail_missing", "Artifact has no extracted thumbnail.")
+        thumb_path = c.file_store.resolve_safe_relative(str(artifact["thumbnail_relative_path"]))
+        return FileResponse(thumb_path, media_type="image/png", filename=f"{artifact_id}_thumb.png")
+
     @router.post("/projects/{project_id}/final-approval")
     def post_final_approval(project_id: str, body: FinalApprovalRequest) -> dict[str, Any]:
         c: AppContainer = app.state.container
@@ -589,6 +632,26 @@ def create_app(
     def start_channel_oauth(channel_id: str) -> dict[str, Any]:
         c: AppContainer = app.state.container
         return c.publishing_uc.start_channel_oauth(channel_id=channel_id)
+
+    @router.get("/channels/oauth/callback", response_model=None)
+    def complete_channel_oauth_fixed_redirect(
+        request: Request,
+        code: str = Query(...),
+        state: str = Query(...),
+    ) -> Response | dict[str, Any]:
+        c: AppContainer = app.state.container
+        connected = c.publishing_uc.complete_channel_oauth_by_state(
+            code=code,
+            state=state,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+        accept = (request.headers.get("accept") or "").lower()
+        if "text/html" in accept:
+            origins = c.config.parsed_cors_origins()
+            studio_base = origins[0].rstrip("/") if origins else "http://127.0.0.1:5173"
+            return RedirectResponse(url=f"{studio_base}/channels/{connected['id']}", status_code=302)
+        return connected
 
     @router.get("/channels/{channel_id}/oauth/callback")
     def complete_channel_oauth(
@@ -836,6 +899,174 @@ def create_app(
     def post_operations_gc() -> dict[str, Any]:
         c: AppContainer = app.state.container
         return c.ops_uc.run_lease_safe_gc()
+
+    # --- SPEC_08: Workflow Pack Studio & Offline A/B Eval ---
+    @router.get("/workflows")
+    def list_workflows() -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return {"workflows": c.wf_tuning_uc.list_workflows()}
+
+    @router.put("/workflows/{workflow_id}/tunables")
+    def put_workflow_tunables(workflow_id: str, body: UpdateWorkflowTunablesRequest) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.wf_tuning_uc.save_tunable_override(
+            workflow_id=workflow_id,
+            tunables=body.tunables,
+            note=body.note,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+
+    @router.delete("/workflows/{workflow_id}/tunables")
+    def delete_workflow_tunables(workflow_id: str) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.wf_tuning_uc.reset_tunables_to_default(
+            workflow_id=workflow_id,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+
+    @router.post("/workflows/eval-runs", status_code=201)
+    def post_workflow_eval_run(body: RunWorkflowAbEvalRequest) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.wf_tuning_uc.run_ab_eval(
+            channel_id=body.channel_id,
+            workflow_id=body.workflow_id,
+            candidate_tunables=body.candidate_tunables,
+            topics=body.topics,
+        )
+
+    @router.get("/channels/{channel_id}/workflow-evals")
+    def get_channel_workflow_evals(channel_id: str) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        c.channels_repo.get_channel(channel_id)
+        return {"eval_runs": c.wf_tuning_uc.list_eval_runs(channel_id)}
+
+    # --- SPEC_10: Global Asset Library & Reference-Safe Delete ---
+    @router.get("/assets")
+    def list_global_assets(
+        channel_id: str | None = Query(default=None),
+        project_id: str | None = Query(default=None),
+        kind: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=300),
+    ) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return {
+            "assets": c.production_repo.list_global_assets(
+                channel_id=channel_id,
+                project_id=project_id,
+                kind=kind,
+                limit=limit,
+            )
+        }
+
+    @router.delete("/assets/{asset_id}")
+    def delete_asset(asset_id: str) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.production_uc.delete_asset_safely(
+            asset_id=asset_id,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+
+    # --- SPEC_11: AI Topic & 3-Second Hook Ideation ---
+    @router.post("/channels/{channel_id}/idea-proposals", status_code=201)
+    def post_channel_idea_proposals(
+        channel_id: str,
+        body: GenerateIdeaProposalsRequest | None = None,
+    ) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        req = body or GenerateIdeaProposalsRequest()
+        proposals = c.ideation_uc.generate_idea_proposals(
+            channel_id=channel_id,
+            count=req.count,
+            focus_note=req.focus_note,
+            model_id=req.model_id,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+        return {"proposals": proposals}
+
+    @router.get("/channels/{channel_id}/idea-proposals")
+    def get_channel_idea_proposals(channel_id: str, limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return {"proposals": c.ideation_uc.list_idea_proposals(channel_id, limit=limit)}
+
+    @router.post("/idea-proposals/{proposal_id}/create-project", status_code=201)
+    def post_create_project_from_idea_proposal(proposal_id: str) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.ideation_uc.create_project_from_proposal(
+            proposal_id=proposal_id,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+
+    # --- SPEC_13: Operator Notification Webhooks & Telegram Alerts ---
+    @router.get("/operations/notifications/settings")
+    def get_notification_settings() -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.notification_service.get_settings_public()
+
+    @router.put("/operations/notifications/settings")
+    def put_notification_settings(body: UpdateNotificationSettingsRequest) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.notification_service.update_settings(
+            enabled=body.enabled,
+            channel_type=body.channel_type,
+            telegram_chat_id=body.telegram_chat_id,
+            events=body.events,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+
+    @router.post("/operations/notifications/test")
+    def post_test_notification() -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.notification_service.send_test_notification()
+
+    @router.get("/operations/notifications/deliveries")
+    def get_notification_deliveries(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return {"deliveries": c.notification_service.list_deliveries(limit=limit)}
+
+    # --- SPEC_14: Zero-Token Smart Video Editor, Long-to-Shorts Clipper & Pexels Stock B-Roll ---
+    @router.post("/smart-edit/highlight-scan")
+    def post_smart_edit_highlight_scan(body: HighlightScanRequest) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.smart_edit_uc.scan_highlights_zero_token(
+            transcript_text=body.transcript_text,
+            min_sec=body.min_sec,
+            max_sec=body.max_sec,
+            max_clips=body.max_clips,
+        )
+
+    @router.post("/projects/{project_id}/stock-broll/fetch", status_code=201)
+    def post_fetch_project_stock_broll(project_id: str, body: FetchStockBrollRequest) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.smart_edit_uc.fetch_stock_broll_to_project(
+            project_id=project_id,
+            query=body.query,
+            kind=body.kind,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
+
+    @router.post("/projects/{project_id}/smart-edit/render", status_code=201)
+    def post_smart_edit_render(project_id: str, body: SmartEditRenderRequest) -> dict[str, Any]:
+        c: AppContainer = app.state.container
+        return c.smart_edit_uc.render_zero_token_smart_edit(
+            project_id=project_id,
+            primary_asset_id=body.primary_asset_id,
+            secondary_asset_id=body.secondary_asset_id,
+            layout_mode=body.layout_mode,
+            clip_start_ms=body.clip_start_ms,
+            clip_end_ms=body.clip_end_ms,
+            trim_silence=body.trim_silence,
+            normalize_lufs=body.normalize_lufs,
+            subtitle_text=body.subtitle_text,
+            actor_id=LOCAL_OPERATOR_ACTOR_ID,
+            correlation_id=correlation_id_ctx.get(),
+        )
 
     app.include_router(router)
     return app

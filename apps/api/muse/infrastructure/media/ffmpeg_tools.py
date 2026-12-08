@@ -100,8 +100,13 @@ def escape_ass_text(text: str) -> str:
     )
 
 
-def write_shorts_ass_subtitles(cues: list[ManifestSubtitleCue], dest_path: Path) -> None:
-    """Writes 1080x1920 safe-zone SubStation Alpha (.ass) captions per wf-05."""
+def write_shorts_ass_subtitles(
+    cues: list[ManifestSubtitleCue],
+    dest_path: Path,
+    *,
+    karaoke_highlight: bool = True,
+) -> None:
+    """Writes 1080x1920 safe-zone SubStation Alpha (.ass) captions with optional karaoke word highlight (wf-05 & SPEC_09)."""
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -112,7 +117,7 @@ def write_shorts_ass_subtitles(cues: list[ManifestSubtitleCue], dest_path: Path)
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        "Style: ShortsSafe,Arial,54,&H00FFFFFF,&H0000FFFF,&H00141414,&H80000000,"
+        "Style: ShortsSafe,Arial,56,&H0000EAFF,&H00FFFFFF,&H00141414,&H80000000,"
         "-1,0,0,0,100,100,0,0,1,4,1,2,90,90,420,1\n\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -122,7 +127,18 @@ def write_shorts_ass_subtitles(cues: list[ManifestSubtitleCue], dest_path: Path)
         start_str = _format_ass_time(cue.start_ms)
         end_str = _format_ass_time(cue.end_ms)
         safe_txt = escape_ass_text(cue.text)
-        lines.append(f"Dialogue: 0,{start_str},{end_str},ShortsSafe,,0,0,0,,{safe_txt}\n")
+        if karaoke_highlight:
+            words = [w for w in safe_txt.split(" ") if w]
+            total_cs = max(10, round((cue.end_ms - cue.start_ms) / 10.0))
+            total_chars = max(1, sum(len(w) for w in words))
+            tagged_parts: list[str] = []
+            for w in words:
+                w_cs = max(5, round(total_cs * (len(w) / total_chars)))
+                tagged_parts.append(f"{{\\kf{w_cs}}}{w}")
+            rendered_txt = " ".join(tagged_parts) if tagged_parts else safe_txt
+        else:
+            rendered_txt = safe_txt
+        lines.append(f"Dialogue: 0,{start_str},{end_str},ShortsSafe,,0,0,0,,{rendered_txt}\n")
     dest_path.write_text("".join(lines), encoding="utf-8")
 
 
@@ -228,6 +244,7 @@ class SafeFfmpegRenderer:
         visual_paths: list[Path],
         audio_paths: list[Path],
         bgm_path: Path | None = None,
+        karaoke_highlight: bool = True,
         job_tmp_dir: Path,
         should_cancel: Callable[[], bool] | None = None,
     ) -> bytes:
@@ -239,7 +256,11 @@ class SafeFfmpegRenderer:
         job_tmp_dir.mkdir(parents=True, exist_ok=True)
         try:
             captions_path = job_tmp_dir / "captions.ass"
-            write_shorts_ass_subtitles(manifest.subtitle_cues, captions_path)
+            write_shorts_ass_subtitles(
+                manifest.subtitle_cues,
+                captions_path,
+                karaoke_highlight=karaoke_highlight,
+            )
 
             # Stage scene inputs with clean numeric filenames inside job_tmp_dir
             concat_video_lines: list[str] = []
@@ -251,34 +272,67 @@ class SafeFfmpegRenderer:
 
                 scene_mp4 = job_tmp_dir / f"scene_{idx:02d}.mp4"
                 dur_sec = f"{sc.duration_ms / 1000.0:.3f}"
+                fps = int(manifest.output_spec.fps)
+                frames = max(1, round((sc.duration_ms / 1000.0) * fps))
+                is_still_image = v_src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
 
-                # Controlled scale + center pad to 1080x1920 (no untrusted strings in filter!)
-                vf_expr = (
-                    "scale=1080:1920:force_original_aspect_ratio=decrease,"
-                    "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
-                )
-                scene_argv = [
-                    self.ffmpeg_bin,
-                    "-y",
-                    "-loop",
-                    "1",
-                    "-t",
-                    dur_sec,
-                    "-i",
-                    str(v_src),
-                    "-vf",
-                    vf_expr,
-                    "-r",
-                    str(manifest.output_spec.fps),
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-an",
-                    str(scene_mp4),
-                ]
+                if is_still_image and sc.motion_preset in ("slow_zoom_in", "slow_zoom_out"):
+                    z_expr = (
+                        "min(zoom+0.0014,1.12)"
+                        if sc.motion_preset == "slow_zoom_in"
+                        else "if(eq(on,1),1.12,max(1.0,zoom-0.0014))"
+                    )
+                    vf_expr = (
+                        "scale=1080:1920:force_original_aspect_ratio=decrease,"
+                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,"
+                        f"zoompan=z='{z_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps={fps},"
+                        "setsar=1,format=yuv420p"
+                    )
+                    scene_argv = [
+                        self.ffmpeg_bin,
+                        "-y",
+                        "-i",
+                        str(v_src),
+                        "-vf",
+                        vf_expr,
+                        "-frames:v",
+                        str(frames),
+                        "-t",
+                        dur_sec,
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-an",
+                        str(scene_mp4),
+                    ]
+                else:
+                    vf_expr = (
+                        "scale=1080:1920:force_original_aspect_ratio=decrease,"
+                        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p"
+                    )
+                    input_flags = ["-loop", "1", "-t", dur_sec] if is_still_image else ["-t", dur_sec]
+                    scene_argv = [
+                        self.ffmpeg_bin,
+                        "-y",
+                        *input_flags,
+                        "-i",
+                        str(v_src),
+                        "-vf",
+                        vf_expr,
+                        "-r",
+                        str(fps),
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-an",
+                        str(scene_mp4),
+                    ]
                 self._run_bounded(scene_argv, cwd=job_tmp_dir, should_cancel=should_cancel)
                 concat_video_lines.append(f"file 'scene_{idx:02d}.mp4'\n")
 
@@ -443,3 +497,28 @@ class SafeFfmpegRenderer:
         if proc.returncode != 0:
             err_tail = ("".join(stderr_chunks))[-400:]
             raise DomainError("ffmpeg_render_failed", f"FFmpeg exited with code {proc.returncode}: {err_tail}", retryable=False)
+
+    def extract_thumbnail_png(self, *, mp4_path: Path, work_dir: Path) -> bytes:
+        """Extracts a crisp 1080x1920 PNG cover frame from rendered Shorts MP4 (SPEC_09)."""
+        work_dir.mkdir(parents=True, exist_ok=True)
+        out_png = work_dir / f"thumb_{os.getpid()}.png"
+        try:
+            argv = [
+                self.ffmpeg_bin,
+                "-y",
+                "-ss",
+                "0.20",
+                "-i",
+                str(mp4_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=1080:1920",
+                str(out_png),
+            ]
+            self._run_bounded(argv, cwd=work_dir, should_cancel=None)
+            if not out_png.exists() or out_png.stat().st_size == 0:
+                return synthesize_fixture_png_1080x1920(1)
+            return out_png.read_bytes()
+        finally:
+            out_png.unlink(missing_ok=True)

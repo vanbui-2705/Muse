@@ -7,7 +7,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from muse.domains.common import ProviderCallError, new_id
+from muse.domains.common import ProviderCallError, ValidationDomainError, new_id
 from muse.logging_utils import GLOBAL_REDACTOR
 
 
@@ -29,6 +29,7 @@ class ReconcileProbeResult:
 class YouTubePublishPort(Protocol):
     def build_authorization_url(self, *, state: str, code_challenge: str, redirect_uri: str) -> str: ...
     def exchange_code(self, *, code: str, code_verifier: str, redirect_uri: str) -> OAuthTokenBundle: ...
+    def refresh_access_token(self, *, refresh_token: str) -> str: ...
     def start_resumable_upload(
         self,
         *,
@@ -67,6 +68,13 @@ class YouTubePublishPort(Protocol):
         access_token: str,
         external_video_id: str,
     ) -> list[dict[str, Any]]: ...
+    def upload_custom_thumbnail(
+        self,
+        *,
+        access_token: str,
+        external_video_id: str,
+        png_bytes: bytes,
+    ) -> bool: ...
 
 
 class FakeYouTubePublishAdapter:
@@ -83,6 +91,9 @@ class FakeYouTubePublishAdapter:
         self.mock_oauth_channel_title: str = "Owned Channel A"
         self.sessions: dict[str, dict[str, Any]] = {}
         self.insert_session_calls: int = 0
+        self.uploaded_thumbnails: dict[str, int] = {}
+        self.simulate_thumbnail_403: bool = False
+        self.mock_analytics_avp: float | None = None
         self.mock_owned_videos: list[dict[str, Any]] = [
             {
                 "video_id": "yt_owned_sample_01",
@@ -107,7 +118,11 @@ class FakeYouTubePublishAdapter:
                 "state": state,
                 "code_challenge": code_challenge,
                 "redirect_uri": redirect_uri,
-                "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+                "scope": (
+                    "https://www.googleapis.com/auth/youtube.upload "
+                    "https://www.googleapis.com/auth/youtube.readonly "
+                    "https://www.googleapis.com/auth/yt-analytics.readonly"
+                ),
             }
         )
         return f"https://accounts.google.com/o/oauth2/v2/auth?{qs}"
@@ -125,6 +140,13 @@ class FakeYouTubePublishAdapter:
             external_channel_id=self.mock_oauth_channel_id,
             channel_title=self.mock_oauth_channel_title,
         )
+
+    def refresh_access_token(self, *, refresh_token: str) -> str:
+        if not refresh_token:
+            raise ProviderCallError("auth", "Missing YouTube refresh token.")
+        new_tok = f"ya29.fake_refreshed_{new_id('tok')}"
+        GLOBAL_REDACTOR.register(new_tok)
+        return new_tok
 
     def start_resumable_upload(
         self,
@@ -215,13 +237,32 @@ class FakeYouTubePublishAdapter:
             raise ProviderCallError("auth", "Missing YouTube access token.")
         # Simulates YouTube Data API v3 videos.list(part=statistics): views/likes/comments available,
         # while Analytics-only metrics (impressions_ctr, average_view_percentage) are honestly marked missing!
+        avp_entry: dict[str, Any] = (
+            {"metric_name": "average_view_percentage", "availability": "available", "value": float(self.mock_analytics_avp), "unit": "percent"}
+            if self.mock_analytics_avp is not None
+            else {"metric_name": "average_view_percentage", "availability": "missing", "value": None, "unit": "percent"}
+        )
         return [
             {"metric_name": "views", "availability": "available", "value": 1850.0, "unit": "count"},
             {"metric_name": "likes", "availability": "available", "value": 142.0, "unit": "count"},
             {"metric_name": "comments", "availability": "available", "value": 19.0, "unit": "count"},
             {"metric_name": "impressions_ctr", "availability": "missing", "value": None, "unit": "percent"},
-            {"metric_name": "average_view_percentage", "availability": "missing", "value": None, "unit": "percent"},
+            avp_entry,
         ]
+
+    def upload_custom_thumbnail(
+        self,
+        *,
+        access_token: str,
+        external_video_id: str,
+        png_bytes: bytes,
+    ) -> bool:
+        if not access_token or not png_bytes.startswith(b"\x89PNG"):
+            return False
+        if self.simulate_thumbnail_403:
+            return False
+        self.uploaded_thumbnails[external_video_id] = len(png_bytes)
+        return True
 
 
 class OfficialYouTubeDataApiAdapter:
@@ -230,25 +271,61 @@ class OfficialYouTubeDataApiAdapter:
     def __init__(
         self,
         *,
-        client_id: str,
-        client_secret: str,
+        client_id: str = "",
+        client_secret: str = "",
+        client_id_getter: Any = None,
+        client_secret_getter: Any = None,
         timeout_seconds: float = 60.0,
         http_transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self.client_id = client_id
-        self.client_secret = client_secret
+        self._static_client_id = client_id
+        self._static_client_secret = client_secret
+        self._client_id_getter = client_id_getter
+        self._client_secret_getter = client_secret_getter
         self.timeout_seconds = timeout_seconds
         self.transport = http_transport
         if client_secret:
             GLOBAL_REDACTOR.register(client_secret)
 
+    @property
+    def client_id(self) -> str:
+        if callable(self._client_id_getter):
+            val = str(self._client_id_getter() or "").strip()
+            if val:
+                return val
+        return self._static_client_id.strip()
+
+    @property
+    def client_secret(self) -> str:
+        if callable(self._client_secret_getter):
+            val = str(self._client_secret_getter() or "").strip()
+            if val:
+                GLOBAL_REDACTOR.register(val)
+                return val
+        return self._static_client_secret.strip()
+
+    def _require_oauth_client_credentials(self) -> tuple[str, str]:
+        cid = self.client_id
+        csec = self.client_secret
+        if not cid or not csec:
+            raise ValidationDomainError(
+                "youtube_oauth_not_configured",
+                "Chưa cấu hình đủ YouTube OAuth Client ID và Client Secret tại màn hình /settings.",
+            )
+        return cid, csec
+
     def build_authorization_url(self, *, state: str, code_challenge: str, redirect_uri: str) -> str:
+        cid, _ = self._require_oauth_client_credentials()
         qs = urlencode(
             {
-                "client_id": self.client_id,
+                "client_id": cid,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
-                "scope": "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+                "scope": (
+                    "https://www.googleapis.com/auth/youtube.upload "
+                    "https://www.googleapis.com/auth/youtube.readonly "
+                    "https://www.googleapis.com/auth/yt-analytics.readonly"
+                ),
                 "access_type": "offline",
                 "prompt": "consent",
                 "state": state,
@@ -259,12 +336,13 @@ class OfficialYouTubeDataApiAdapter:
         return f"https://accounts.google.com/o/oauth2/v2/auth?{qs}"
 
     def exchange_code(self, *, code: str, code_verifier: str, redirect_uri: str) -> OAuthTokenBundle:
+        cid, csec = self._require_oauth_client_credentials()
         with httpx.Client(timeout=self.timeout_seconds, transport=self.transport) as client:
             tok_resp = client.post(
                 "https://oauth2.googleapis.com/token",
                 data={
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
+                    "client_id": cid,
+                    "client_secret": csec,
                     "code": code,
                     "code_verifier": code_verifier,
                     "grant_type": "authorization_code",
@@ -463,10 +541,188 @@ class OfficialYouTubeDataApiAdapter:
                     return {"metric_name": name, "availability": "missing", "value": None, "unit": unit}
                 return {"metric_name": name, "availability": "available", "value": float(raw), "unit": unit}
 
+            avp_metric: dict[str, Any] = {
+                "metric_name": "average_view_percentage",
+                "availability": "missing",
+                "value": None,
+                "unit": "percent",
+            }
+            # Probe Official YouTube Analytics API v2 for owned-channel retention (SPEC_12 / AN-01)
+            try:
+                an_resp = client.get(
+                    "https://youtubeanalytics.googleapis.com/v2/reports",
+                    params={
+                        "ids": "channel==MINE",
+                        "startDate": "2020-01-01",
+                        "endDate": "2030-12-31",
+                        "metrics": "averageViewPercentage",
+                        "filters": f"video=={external_video_id}",
+                    },
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if an_resp.status_code == 200:
+                    rows = an_resp.json().get("rows") or []
+                    if rows and rows[0] and rows[0][0] is not None:
+                        avp_metric = {
+                            "metric_name": "average_view_percentage",
+                            "availability": "available",
+                            "value": float(rows[0][0]),
+                            "unit": "percent",
+                        }
+            except Exception:
+                # Honest missing != 0 fallback if Analytics scope or retention row is unavailable
+                pass
+
             return [
                 _metric("views", "viewCount"),
                 _metric("likes", "likeCount"),
                 _metric("comments", "commentCount"),
                 {"metric_name": "impressions_ctr", "availability": "missing", "value": None, "unit": "percent"},
-                {"metric_name": "average_view_percentage", "availability": "missing", "value": None, "unit": "percent"},
+                avp_metric,
             ]
+
+    def upload_custom_thumbnail(
+        self,
+        *,
+        access_token: str,
+        external_video_id: str,
+        png_bytes: bytes,
+    ) -> bool:
+        """Uploads 1080x1920 PNG thumbnail via YouTube Data API v3 thumbnails.set; returns False non-fatally on 403."""
+        try:
+            with httpx.Client(timeout=self.timeout_seconds, transport=self.transport) as client:
+                resp = client.post(
+                    f"https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId={external_video_id}&uploadType=media",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Content-Type": "image/png",
+                        "Content-Length": str(len(png_bytes)),
+                    },
+                    content=png_bytes,
+                )
+            return resp.status_code in (200, 201)
+        except Exception:
+            return False
+
+    def refresh_access_token(self, *, refresh_token: str) -> str:
+        cid, csec = self._require_oauth_client_credentials()
+        with httpx.Client(timeout=self.timeout_seconds, transport=self.transport) as client:
+            resp = client.post(
+                "https://oauth2.googleapis.com/token",
+                data={
+                    "client_id": cid,
+                    "client_secret": csec,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+        if resp.status_code >= 400:
+            raise ProviderCallError("auth", f"Google OAuth refresh_token exchange failed (HTTP {resp.status_code}).")
+        new_access = str(resp.json()["access_token"])
+        GLOBAL_REDACTOR.register(new_access)
+        return new_access
+
+
+class DynamicRoutingYouTubeAdapter:
+    """Hot-swappable YouTube adapter switching between Fake offline simulator and Official YouTube Data/Analytics APIs."""
+
+    def __init__(
+        self,
+        *,
+        fake: FakeYouTubePublishAdapter,
+        official: OfficialYouTubeDataApiAdapter,
+        runtime_getter: Any,
+    ) -> None:
+        self._fake = fake
+        self._official = official
+        self._runtime_getter = runtime_getter
+
+    @property
+    def is_official(self) -> bool:
+        return str(self._runtime_getter().get("youtube_backend") or "fake") == "official"
+
+    def _active(self) -> YouTubePublishPort:
+        return self._official if self.is_official else self._fake
+
+    def __getattr__(self, name: str) -> Any:
+        # Delegate test-inspection properties (next_failure_mode, insert_session_calls, uploaded_thumbnails, etc.) to fake
+        return getattr(self._fake, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in ("_fake", "_official", "_runtime_getter"):
+            object.__setattr__(self, name, value)
+        elif hasattr(self._fake, name):
+            setattr(self._fake, name, value)
+        else:
+            object.__setattr__(self, name, value)
+
+    def build_authorization_url(self, *, state: str, code_challenge: str, redirect_uri: str) -> str:
+        return self._active().build_authorization_url(state=state, code_challenge=code_challenge, redirect_uri=redirect_uri)
+
+    def exchange_code(self, *, code: str, code_verifier: str, redirect_uri: str) -> OAuthTokenBundle:
+        return self._active().exchange_code(code=code, code_verifier=code_verifier, redirect_uri=redirect_uri)
+
+    def refresh_access_token(self, *, refresh_token: str) -> str:
+        return self._active().refresh_access_token(refresh_token=refresh_token)
+
+    def start_resumable_upload(
+        self,
+        *,
+        access_token: str,
+        title: str,
+        description: str,
+        tags: list[str],
+        privacy_status: str,
+        total_bytes: int,
+        publish_at: str | None = None,
+    ) -> str:
+        return self._active().start_resumable_upload(
+            access_token=access_token,
+            title=title,
+            description=description,
+            tags=tags,
+            privacy_status=privacy_status,
+            total_bytes=total_bytes,
+            publish_at=publish_at,
+        )
+
+    def transfer_resumable_bytes(
+        self,
+        *,
+        session_uri: str,
+        access_token: str,
+        mp4_bytes: bytes,
+        start_offset: int = 0,
+    ) -> str:
+        return self._active().transfer_resumable_bytes(
+            session_uri=session_uri,
+            access_token=access_token,
+            mp4_bytes=mp4_bytes,
+            start_offset=start_offset,
+        )
+
+    def probe_resumable_session(
+        self,
+        *,
+        session_uri: str,
+        access_token: str,
+        total_bytes: int,
+    ) -> ReconcileProbeResult:
+        return self._active().probe_resumable_session(
+            session_uri=session_uri,
+            access_token=access_token,
+            total_bytes=total_bytes,
+        )
+
+    def list_owned_channel_videos(self, *, access_token: str, max_results: int = 10) -> list[dict[str, Any]]:
+        return self._active().list_owned_channel_videos(access_token=access_token, max_results=max_results)
+
+    def fetch_owned_video_metrics(self, *, access_token: str, external_video_id: str) -> list[dict[str, Any]]:
+        return self._active().fetch_owned_video_metrics(access_token=access_token, external_video_id=external_video_id)
+
+    def upload_custom_thumbnail(self, *, access_token: str, external_video_id: str, png_bytes: bytes) -> bool:
+        return self._active().upload_custom_thumbnail(
+            access_token=access_token,
+            external_video_id=external_video_id,
+            png_bytes=png_bytes,
+        )

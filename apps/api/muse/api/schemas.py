@@ -197,6 +197,23 @@ class SyncYouTubeMetricsRequest(BaseModel):
     age_hours: int = Field(default=48, ge=0, le=87_600)
 
 
+# --- SPEC_08: Workflow Pack Tunables & Offline A/B Eval ---
+class UpdateWorkflowTunablesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tunables: dict[str, Any]
+    note: str = Field(default="", max_length=300)
+
+
+class RunWorkflowAbEvalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel_id: str = Field(min_length=1, max_length=80)
+    workflow_id: str = Field(default="wf-03-shorts-script-and-storyboard", max_length=120)
+    candidate_tunables: dict[str, Any]
+    topics: list[str] = Field(min_length=1, max_length=5)
+
+
 class ReconcilePublishRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -268,3 +285,63 @@ class RecommendationDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: RecommendationDecision
+
+
+# --- SPEC_11 & SPEC_13: Topic Ideation & Operator Notifications ---
+class GenerateIdeaProposalsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    count: int = Field(default=3, ge=1, le=5)
+    focus_note: str = Field(default="", max_length=200)
+    model_id: str = Field(default="muse-spark-1.3", max_length=80)
+
+
+class UpdateNotificationSettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    channel_type: Literal["webhook", "telegram"] = "webhook"
+    telegram_chat_id: str = Field(default="", max_length=120)
+    events: list[str] | None = None
+
+
+class UpdateRuntimeBackendsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    llm_backend: Literal["fake", "meta", "openai", "gemini"] = "fake"
+    llm_model: str = Field(default="", max_length=120)
+    image_backend: Literal["fake", "meta", "openai", "gemini"] = "fake"
+    tts_backend: Literal["fake", "windows_sapi", "google_cloud_tts", "openai_tts"] = "fake"
+    tts_voice_name: str = Field(default="vi-VN-Neural2-D", max_length=120)
+    youtube_backend: Literal["fake", "official"] = "fake"
+    youtube_client_id: str = Field(default="", max_length=240)
+
+
+# --- SPEC_14: Zero-Token Smart Video Editor, Highlight Clipper & Stock B-Roll ---
+class HighlightScanRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transcript_text: str = Field(min_length=5, max_length=250_000)
+    min_sec: int | None = Field(default=None, ge=5, le=85)
+    max_sec: int | None = Field(default=None, ge=10, le=90)
+    max_clips: int | None = Field(default=None, ge=1, le=10)
+
+
+class FetchStockBrollRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=2, max_length=120)
+    kind: Literal["video", "image"] = "image"
+
+
+class SmartEditRenderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    primary_asset_id: str = Field(min_length=1, max_length=80)
+    secondary_asset_id: str | None = Field(default=None, max_length=80)
+    layout_mode: Literal["blur_canvas_16x9", "split_top_bottom", "center_crop"] = "blur_canvas_16x9"
+    clip_start_ms: int | None = Field(default=None, ge=0)
+    clip_end_ms: int | None = Field(default=None, ge=100)
+    trim_silence: bool = True
+    normalize_lufs: bool = True
+    subtitle_text: str = Field(default="", max_length=100_000)

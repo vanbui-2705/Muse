@@ -28,12 +28,12 @@ export function ChannelDetailPage() {
     setError(null);
     try {
       const start = await museApi.startChannelOAuth(id);
-      // In local fake mode, complete PKCE callback directly; in official mode, redirect to Google OAuth consent
-      if (start.authorization_url.includes("accounts.google.com") && !start.authorization_url.includes("client_id=")) {
+      // In local fake mode, complete PKCE callback directly; in official mode, navigate/open Google OAuth consent
+      if (start.mode === "fake" || (start.authorization_url.includes("accounts.google.com") && !start.authorization_url.includes("client_id="))) {
         await museApi.completeChannelOAuth(id, "local_dev_code", start.state);
         await loadAll();
       } else {
-        window.open(start.authorization_url, "_blank", "noopener,noreferrer");
+        window.location.assign(start.authorization_url);
       }
     } catch (err) {
       setError(err as MuseApiError);

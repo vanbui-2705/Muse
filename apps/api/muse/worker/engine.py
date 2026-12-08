@@ -5,6 +5,7 @@ import logging
 import threading
 from typing import Any
 
+from muse.application.notification_service import NotificationService
 from muse.application.publishing_use_cases import PublishingUseCases
 from muse.application.workflow_loader import WorkflowPackLoader
 from muse.domains.channels import ChannelSkillEvidence, ChannelSkillRulesV1, enforce_dna_observation_rules
@@ -59,6 +60,7 @@ class WorkerEngine:
         ffprobe: FfprobeInspector | None = None,
         ffmpeg_renderer: SafeFfmpegRenderer | None = None,
         file_store: ManagedFileStore,
+        notification_service: NotificationService | None = None,
         max_video_duration_ms: int = 90_000,
         lease_seconds: int = 60,
         heartbeat_seconds: int = 15,
@@ -79,6 +81,7 @@ class WorkerEngine:
         self.ffprobe = ffprobe or FfprobeInspector()
         self.ffmpeg_renderer = ffmpeg_renderer or SafeFfmpegRenderer()
         self.file_store = file_store
+        self.notification_service = notification_service
         self.max_video_duration_ms = max_video_duration_ms
         self.lease_seconds = lease_seconds
         self.heartbeat_seconds = heartbeat_seconds
@@ -179,7 +182,45 @@ class WorkerEngine:
             stop_hb.set()
             hb_thread.join(timeout=2.0)
 
-        return self.queue_repo.get_job(job_id)
+        final_job = self.queue_repo.get_job(job_id)
+        if self.notification_service is not None:
+            proj_entity = str(job["payload"].get("project_id") or job_id)
+            if final_job["status"] == "succeeded":
+                if job["kind"] == "script_generation":
+                    self.notification_service.notify_milestone_safe(
+                        event_kind="script_review_ready",
+                        entity_id=proj_entity,
+                        summary="Kịch bản Shorts đã sinh xong, sẵn sàng duyệt Script Approval (G1).",
+                    )
+                elif job["kind"] == "video_render":
+                    self.notification_service.notify_milestone_safe(
+                        event_kind="final_review_ready",
+                        entity_id=proj_entity,
+                        summary="Video 9:16 đã render xong kèm Thumbnail, sẵn sàng duyệt Final Approval (G2).",
+                    )
+                elif job["kind"] in ("youtube_publish", "youtube_reconcile"):
+                    refs = final_job.get("output_refs") or []
+                    if any(r.get("status") == "published" for r in refs):
+                        self.notification_service.notify_milestone_safe(
+                            event_kind="publish_completed",
+                            entity_id=proj_entity,
+                            summary="Video đã xuất bản thành công lên kênh YouTube sở hữu.",
+                        )
+            elif final_job["status"] == "failed":
+                if final_job.get("error_code") == "publish_unknown":
+                    self.notification_service.notify_milestone_safe(
+                        event_kind="publish_unknown_alert",
+                        entity_id=proj_entity,
+                        summary="CẢNH BÁO: Tải lên YouTube bị gián đoạn giữa chừng (publish_unknown). Cần Reconcile trước khi thử lại!",
+                    )
+                else:
+                    self.notification_service.notify_milestone_safe(
+                        event_kind="job_failed",
+                        entity_id=job_id,
+                        summary=f"Tác vụ nền '{job['kind']}' thất bại ({final_job.get('error_code')}).",
+                    )
+
+        return final_job
 
     def _execute_channel_analysis(self, job: dict[str, Any]) -> list[dict[str, Any]]:
         job_id = job["id"]
@@ -675,11 +716,15 @@ class WorkerEngine:
             else None
         )
 
+        wf05 = self.workflow_loader.load("wf-05-render-and-qa-gate")
+        karaoke = bool(wf05.tunables.get("karaoke_highlight", True))
+
         mp4_bytes = self.ffmpeg_renderer.render_manifest(
             manifest=manifest,
             visual_paths=visual_paths,
             audio_paths=audio_paths,
             bgm_path=bgm_path,
+            karaoke_highlight=karaoke,
             job_tmp_dir=self.file_store.tmp_dir / job_id,
             should_cancel=lambda: not self.queue_repo.has_valid_lease(job_id=job_id, worker_id=self.worker_id),
         )
@@ -697,7 +742,17 @@ class WorkerEngine:
         abs_mp4 = self.file_store.resolve_safe_relative(stored_mp4.relative_path)
         probe = self.ffprobe.inspect(abs_mp4)
 
-        wf05 = self.workflow_loader.load("wf-05-render-and-qa-gate")
+        thumb_bytes = self.ffmpeg_renderer.extract_thumbnail_png(
+            mp4_path=abs_mp4,
+            work_dir=self.file_store.tmp_dir,
+        )
+        stored_thumb = self.file_store.store_bytes_atomically(
+            kind="image",
+            target_relative_path=f"renders/{project_id}/{artifact_id}_thumb.png",
+            data=thumb_bytes,
+            declared_mime="image/png",
+        )
+
         tech_ok, tech_report = evaluate_technical_qa(
             probe,
             expected_duration_ms=manifest.total_duration_ms(),
@@ -733,6 +788,9 @@ class WorkerEngine:
             mp4_relative_path=stored_mp4.relative_path,
             render_hash=stored_mp4.sha256,
             size_bytes=stored_mp4.size_bytes,
+            thumbnail_relative_path=stored_thumb.relative_path,
+            thumbnail_sha256=stored_thumb.sha256,
+            thumbnail_size_bytes=stored_thumb.size_bytes,
             provenance={"manifest_id": manifest_id, "manifest_sha256": mf_record["sha256"], "workflow": wf05.workflow_id},
             qa_passed=qa_passed,
             technical_report=tech_report,
@@ -818,7 +876,50 @@ class WorkerEngine:
             actor_id="worker",
             correlation_id=job_id,
         )
-        return [{"kind": "publish_attempt", "attempt_id": attempt_id, "status": pub["status"], "external_id": external_id}]
+        thumb_uploaded = self._try_attach_youtube_thumbnail(
+            project_id=project_id,
+            access_token=yt_tok["access_token"],
+            external_id=external_id,
+        )
+        return [
+            {
+                "kind": "publish_attempt",
+                "attempt_id": attempt_id,
+                "status": pub["status"],
+                "external_id": external_id,
+                "thumbnail_uploaded": thumb_uploaded,
+            }
+        ]
+
+    def _try_attach_youtube_thumbnail(
+        self,
+        *,
+        project_id: str,
+        access_token: str,
+        external_id: str,
+    ) -> bool:
+        """Non-fatally uploads the approved render's 1080x1920 PNG thumbnail to YouTube (SPEC_12 / AC-S12-02)."""
+        try:
+            if self.projects_repo is None or self.production_repo is None:
+                return False
+            proj = self.projects_repo.get_project(project_id)
+            latest_art = proj.get("latest_render_artifact")
+            if not latest_art:
+                return False
+            art = self.production_repo.get_render_artifact(str(latest_art["id"]))
+            thumb_rel = art.get("thumbnail_relative_path")
+            if not thumb_rel:
+                return False
+            thumb_abs = self.file_store.resolve_safe_relative(str(thumb_rel))
+            if not thumb_abs.exists():
+                return False
+            return self.youtube_adapter.upload_custom_thumbnail(
+                access_token=access_token,
+                external_video_id=external_id,
+                png_bytes=thumb_abs.read_bytes(),
+            )
+        except Exception:
+            return False
 
     def _execute_youtube_reconcile(self, job: dict[str, Any]) -> list[dict[str, Any]]:
         if self.publishing_repo is None or self.publishing_uc is None:

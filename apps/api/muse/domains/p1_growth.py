@@ -232,7 +232,10 @@ def synthesize_cohort_recommendations(
     metrics = cohort_summary[chosen_bucket]
     avp = metrics.get("average_view_percentage")
     views = metrics.get("views")
-    sample_n = int((avp or views or {}).get("sample_size_n", 0))
+    sample_n = max(
+        int((avp or {}).get("sample_size_n", 0)),
+        int((views or {}).get("sample_size_n", 0)),
+    )
     if sample_n == 0:
         return []
 

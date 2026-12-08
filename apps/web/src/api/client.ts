@@ -126,6 +126,15 @@ export const museApi = {
 
   getBudgets: () => requestJson<BudgetSettings>("/settings/budgets"),
 
+  getRuntimeBackends: () =>
+    requestJson<import("./types").RuntimeBackendsSettings>("/settings/runtime-backends"),
+
+  saveRuntimeBackends: (payload: Omit<import("./types").RuntimeBackendsSettings, "oauth_redirect_uri" | "version">) =>
+    requestJson<import("./types").RuntimeBackendsSettings>("/settings/runtime-backends", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
   saveBudgets: (payload: {
     per_project_minor: number;
     per_run_minor: number;
@@ -379,7 +388,7 @@ export const museApi = {
 
   // --- SPEC_04: YouTube OAuth, Publish & Reconciliation ---
   startChannelOAuth: (channelId: string) =>
-    requestJson<{ authorization_url: string; state: string }>(`/channels/${channelId}/oauth/start`, {
+    requestJson<{ authorization_url: string; state: string; mode?: "fake" | "official" }>(`/channels/${channelId}/oauth/start`, {
       method: "POST",
     }),
 
@@ -590,4 +599,144 @@ export const museApi = {
     requestJson<{ removed_temp_items: number; active_leased_jobs_count: number }>("/operations/gc", {
       method: "POST",
     }),
+
+  // --- SPEC_08: Workflow Pack Studio & Offline A/B Eval ---
+  listWorkflows: () => requestJson<{ workflows: import("./types").WorkflowPackInfo[] }>("/workflows"),
+
+  saveWorkflowTunables: (workflowId: string, payload: { tunables: Record<string, unknown>; note?: string }) =>
+    requestJson<{
+      workflow_id: string;
+      override_version: number;
+      active_tunables: Record<string, unknown>;
+      sha256: string;
+    }>(`/workflows/${encodeURIComponent(workflowId)}/tunables`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  resetWorkflowTunables: (workflowId: string) =>
+    requestJson<{
+      workflow_id: string;
+      override_version: number | null;
+      active_tunables: Record<string, unknown>;
+      sha256: string;
+    }>(`/workflows/${encodeURIComponent(workflowId)}/tunables`, {
+      method: "DELETE",
+    }),
+
+  runWorkflowAbEval: (payload: {
+    channel_id: string;
+    workflow_id?: string;
+    candidate_tunables: Record<string, unknown>;
+    topics: string[];
+  }) =>
+    requestJson<import("./types").WorkflowEvalRunRecord>("/workflows/eval-runs", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listChannelWorkflowEvals: (channelId: string) =>
+    requestJson<{ eval_runs: import("./types").WorkflowEvalRunRecord[] }>(
+      `/channels/${encodeURIComponent(channelId)}/workflow-evals`
+    ),
+
+  // --- SPEC_10: Global Asset Library & Reference-Safe Delete ---
+  listGlobalAssets: (filters?: { channel_id?: string; project_id?: string; kind?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (filters?.channel_id) params.set("channel_id", filters.channel_id);
+    if (filters?.project_id) params.set("project_id", filters.project_id);
+    if (filters?.kind) params.set("kind", filters.kind);
+    if (filters?.limit) params.set("limit", String(filters.limit));
+    const qs = params.toString();
+    return requestJson<{ assets: import("./types").GlobalAssetRecord[] }>(`/assets${qs ? `?${qs}` : ""}`);
+  },
+
+  deleteGlobalAsset: (assetId: string) =>
+    requestJson<{ deleted_asset_id: string; freed_bytes: number }>(`/assets/${encodeURIComponent(assetId)}`, {
+      method: "DELETE",
+    }),
+
+  // --- SPEC_11: AI Topic & Hook Ideation ---
+  generateIdeaProposals: (channelId: string, payload?: { count?: number; focus_note?: string }) =>
+    requestJson<{ proposals: import("./types").TopicIdeaProposal[] }>(
+      `/channels/${encodeURIComponent(channelId)}/idea-proposals`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || { count: 3 }),
+      }
+    ),
+
+  listIdeaProposals: (channelId: string) =>
+    requestJson<{ proposals: import("./types").TopicIdeaProposal[] }>(
+      `/channels/${encodeURIComponent(channelId)}/idea-proposals`
+    ),
+
+  createProjectFromIdeaProposal: (proposalId: string) =>
+    requestJson<VideoProject>(`/idea-proposals/${encodeURIComponent(proposalId)}/create-project`, {
+      method: "POST",
+    }),
+
+  // --- SPEC_13: Operator Notification Webhooks & Telegram Alerts ---
+  getNotificationSettings: () =>
+    requestJson<import("./types").NotificationSettingsPublic>("/operations/notifications/settings"),
+
+  updateNotificationSettings: (payload: {
+    enabled: boolean;
+    channel_type: "webhook" | "telegram";
+    telegram_chat_id?: string;
+    events?: string[];
+  }) =>
+    requestJson<import("./types").NotificationSettingsPublic>("/operations/notifications/settings", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  sendTestNotification: () =>
+    requestJson<import("./types").NotificationDeliveryRecord>("/operations/notifications/test", {
+      method: "POST",
+    }),
+
+  listNotificationDeliveries: (limit = 20) =>
+    requestJson<{ deliveries: import("./types").NotificationDeliveryRecord[] }>(
+      `/operations/notifications/deliveries?limit=${limit}`
+    ),
+
+  // --- SPEC_14: Zero-Token Smart Video Editor, Long-to-Shorts Clipper & Stock B-Roll ---
+  scanSmartEditHighlights: (payload: {
+    transcript_text: string;
+    min_sec?: number;
+    max_sec?: number;
+    max_clips?: number;
+  }) =>
+    requestJson<import("./types").HighlightScanResult>("/smart-edit/highlight-scan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  fetchProjectStockBroll: (projectId: string, payload: { query: string; kind: "video" | "image" }) =>
+    requestJson<MediaAssetRecord>(`/projects/${encodeURIComponent(projectId)}/stock-broll/fetch`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  renderProjectSmartEdit: (
+    projectId: string,
+    payload: {
+      primary_asset_id: string;
+      secondary_asset_id?: string | null;
+      layout_mode: import("./types").ReframeLayoutMode;
+      clip_start_ms?: number | null;
+      clip_end_ms?: number | null;
+      trim_silence: boolean;
+      normalize_lufs: boolean;
+      subtitle_text?: string;
+    }
+  ) =>
+    requestJson<import("./types").SmartEditRenderResult>(
+      `/projects/${encodeURIComponent(projectId)}/smart-edit/render`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
 };

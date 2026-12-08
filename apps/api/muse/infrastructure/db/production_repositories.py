@@ -116,6 +116,28 @@ class ProductionRepository:
     ) -> None:
         now = utc_now_iso()
         with self.db.write_tx() as conn:
+            proj = conn.execute("SELECT channel_id FROM video_projects WHERE id = ?", (project_id,)).fetchone()
+            if not proj:
+                raise NotFoundError("project_not_found", f"Project '{project_id}' not found.")
+            for candidate_asset_id in (visual_asset_id, audio_asset_id):
+                if candidate_asset_id is not None:
+                    ast = conn.execute(
+                        "SELECT project_id FROM media_assets WHERE id = ?",
+                        (candidate_asset_id,),
+                    ).fetchone()
+                    if not ast:
+                        raise NotFoundError("asset_not_found", f"Asset '{candidate_asset_id}' not found.")
+                    if ast["project_id"]:
+                        owner_proj = conn.execute(
+                            "SELECT channel_id FROM video_projects WHERE id = ?",
+                            (ast["project_id"],),
+                        ).fetchone()
+                        if owner_proj and owner_proj["channel_id"] != proj["channel_id"]:
+                            raise ConflictDomainError(
+                                "asset_channel_mismatch",
+                                "Cannot bind an asset owned by another channel's project.",
+                            )
+
             existing = conn.execute(
                 """
                 SELECT * FROM scene_media_bindings
@@ -175,19 +197,32 @@ class ProductionRepository:
     ) -> None:
         now = utc_now_iso()
         with self.db.write_tx() as conn:
-            proj = conn.execute("SELECT id, status FROM video_projects WHERE id = ?", (project_id,)).fetchone()
+            proj = conn.execute("SELECT id, channel_id, status FROM video_projects WHERE id = ?", (project_id,)).fetchone()
             if not proj:
                 raise NotFoundError("project_not_found", f"Project '{project_id}' not found.")
             if proj["status"] == "published":
                 raise ConflictDomainError("project_already_published", "Published projects cannot be edited.")
             if bgm_asset_id is not None:
-                ast = conn.execute("SELECT kind, rights_basis FROM media_assets WHERE id = ?", (bgm_asset_id,)).fetchone()
+                ast = conn.execute(
+                    "SELECT project_id, kind, rights_basis FROM media_assets WHERE id = ?",
+                    (bgm_asset_id,),
+                ).fetchone()
                 if not ast:
                     raise NotFoundError("asset_not_found", f"BGM asset '{bgm_asset_id}' not found.")
                 if ast["kind"] != "audio":
                     raise ConflictDomainError("wrong_bgm_kind", "BGM asset must be an audio file.")
                 if not str(ast["rights_basis"] or "").strip():
                     raise ConflictDomainError("missing_bgm_rights", "BGM asset lacks rights_basis.")
+                if ast["project_id"]:
+                    owner_proj = conn.execute(
+                        "SELECT channel_id FROM video_projects WHERE id = ?",
+                        (ast["project_id"],),
+                    ).fetchone()
+                    if owner_proj and owner_proj["channel_id"] != proj["channel_id"]:
+                        raise ConflictDomainError(
+                            "asset_channel_mismatch",
+                            "Cannot bind an asset owned by another channel's project.",
+                        )
 
             next_status = "final_review" if proj["status"] == "approved" else proj["status"]
             conn.execute(
@@ -316,6 +351,9 @@ class ProductionRepository:
         mp4_relative_path: str,
         render_hash: str,
         size_bytes: int,
+        thumbnail_relative_path: str | None = None,
+        thumbnail_sha256: str | None = None,
+        thumbnail_size_bytes: int = 0,
         provenance: dict[str, Any],
         qa_passed: bool,
         technical_report: dict[str, Any],
@@ -323,6 +361,7 @@ class ProductionRepository:
         content_report: dict[str, Any],
     ) -> dict[str, Any]:
         ast_id = new_id("ast")
+        thumb_ast_id = new_id("thmb") if thumbnail_relative_path and thumbnail_sha256 else None
         qa_id = new_id("qar")
         now = utc_now_iso()
         qa_status = "passed" if qa_passed else "failed"
@@ -344,13 +383,30 @@ class ProductionRepository:
                     now,
                 ),
             )
+            if thumb_ast_id:
+                conn.execute(
+                    """
+                    INSERT INTO media_assets
+                        (id, project_id, kind, relative_path, sha256, size_bytes, mime, provenance_json, rights_basis, created_at)
+                    VALUES (?, ?, 'image', ?, ?, ?, 'image/png', ?, 'muse_rendered_thumbnail', ?)
+                    """,
+                    (
+                        thumb_ast_id,
+                        project_id,
+                        thumbnail_relative_path,
+                        thumbnail_sha256,
+                        int(thumbnail_size_bytes),
+                        json.dumps({"artifact_id": artifact_id, "kind": "cover_frame"}, ensure_ascii=False),
+                        now,
+                    ),
+                )
             conn.execute(
                 """
                 INSERT INTO render_artifacts
-                    (id, project_id, manifest_id, asset_id, render_hash, qa_status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                    (id, project_id, manifest_id, asset_id, thumbnail_asset_id, render_hash, qa_status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (artifact_id, project_id, manifest_id, ast_id, render_hash, qa_status, now),
+                (artifact_id, project_id, manifest_id, ast_id, thumb_ast_id, render_hash, qa_status, now),
             )
             conn.execute(
                 """
@@ -518,11 +574,25 @@ class ProductionRepository:
             "SELECT relative_path, size_bytes, mime FROM media_assets WHERE id = ?",
             (row["asset_id"],),
         ).fetchone()
+        rkeys = row.keys()
+        thumb_id = row["thumbnail_asset_id"] if "thumbnail_asset_id" in rkeys else None
+        thumb_row = (
+            conn.execute("SELECT relative_path FROM media_assets WHERE id = ?", (thumb_id,)).fetchone()
+            if thumb_id
+            else None
+        )
         return {
             "id": row["id"],
             "project_id": row["project_id"],
             "manifest_id": row["manifest_id"],
             "asset_id": row["asset_id"],
+            "thumbnail_asset_id": thumb_id,
+            "thumbnail_relative_path": thumb_row["relative_path"] if thumb_row else None,
+            "thumbnail_url": (
+                f"/api/v1/projects/{row['project_id']}/artifacts/{row['id']}/thumbnail"
+                if thumb_row
+                else None
+            ),
             "relative_path": ast_row["relative_path"] if ast_row else None,
             "size_bytes": int(ast_row["size_bytes"]) if ast_row else 0,
             "mime": ast_row["mime"] if ast_row else "video/mp4",
@@ -543,6 +613,112 @@ class ProductionRepository:
             "stream_url": f"/api/v1/projects/{row['project_id']}/artifacts/{row['id']}/stream",
             "created_at": row["created_at"],
         }
+
+    def list_global_assets(
+        self,
+        *,
+        channel_id: str | None = None,
+        project_id: str | None = None,
+        kind: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit), 300))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if channel_id:
+            clauses.append("p.channel_id = ?")
+            params.append(channel_id)
+        if project_id:
+            clauses.append("a.project_id = ?")
+            params.append(project_id)
+        if kind:
+            clauses.append("a.kind = ?")
+            params.append(kind)
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+        with self.db.read_conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT a.*, p.channel_id, p.topic AS project_topic
+                FROM media_assets a
+                LEFT JOIN video_projects p ON p.id = a.project_id
+                {where_sql}
+                ORDER BY a.created_at DESC
+                LIMIT ?
+                """,
+                (*params, safe_limit),
+            ).fetchall()
+            mf_blobs = [r["manifest_json"] for r in conn.execute("SELECT manifest_json FROM video_manifests").fetchall()]
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                aid = str(r["id"])
+                ref_count = self._count_asset_references(conn, aid, mf_blobs)
+                base = self._row_to_asset(r)
+                base["channel_id"] = r["channel_id"]
+                base["project_topic"] = r["project_topic"]
+                base["ref_count"] = ref_count
+                base["deletable"] = ref_count == 0
+                out.append(base)
+            return out
+
+    def delete_unreferenced_asset(
+        self,
+        *,
+        asset_id: str,
+        actor_id: str,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        with self.db.write_tx() as conn:
+            row = conn.execute("SELECT * FROM media_assets WHERE id = ?", (asset_id,)).fetchone()
+            if not row:
+                raise NotFoundError("asset_not_found", f"Media asset '{asset_id}' not found.")
+            mf_blobs = [r["manifest_json"] for r in conn.execute("SELECT manifest_json FROM video_manifests").fetchall()]
+            refs = self._count_asset_references(conn, asset_id, mf_blobs)
+            if refs > 0:
+                raise ConflictDomainError(
+                    "asset_in_use",
+                    f"Cannot delete asset '{asset_id}' because it has {refs} active reference(s) in bindings/manifests/renders.",
+                )
+            conn.execute("DELETE FROM media_assets WHERE id = ?", (asset_id,))
+            self.audit.append_in_tx(
+                conn,
+                entity_type="media_asset",
+                entity_id=asset_id,
+                action="media_asset_deleted",
+                actor_id=actor_id,
+                correlation_id=correlation_id,
+                details={"relative_path": row["relative_path"], "size_bytes": int(row["size_bytes"])},
+            )
+            return self._row_to_asset(row)
+
+    @staticmethod
+    def _count_asset_references(conn: sqlite3.Connection, asset_id: str, manifest_blobs: list[str]) -> int:
+        sb_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM scene_media_bindings WHERE visual_asset_id = ? OR audio_asset_id = ?",
+                (asset_id, asset_id),
+            ).fetchone()[0]
+        )
+        bgm_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM video_projects WHERE bgm_asset_id = ?",
+                (asset_id,),
+            ).fetchone()[0]
+        )
+        ra_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM render_artifacts WHERE asset_id = ? OR thumbnail_asset_id = ?",
+                (asset_id, asset_id),
+            ).fetchone()[0]
+        )
+        ex_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM channel_examples WHERE asset_id = ?",
+                (asset_id,),
+            ).fetchone()[0]
+        )
+        mf_cnt = sum(1 for blob in manifest_blobs if f'"{asset_id}"' in blob)
+        return sb_cnt + bgm_cnt + ra_cnt + ex_cnt + mf_cnt
 
     @staticmethod
     def _row_to_asset(row: sqlite3.Row) -> dict[str, Any]:

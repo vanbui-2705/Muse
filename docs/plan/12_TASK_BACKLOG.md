@@ -1,6 +1,6 @@
 # Backlog task atomic theo dependency
 
-Trạng thái: **proposed, chưa giao code**. ID ổn định `P0-xx`, `P1-xx`. Ước lượng là **ngày công kỹ thuật** theo giả định [11](11_IMPLEMENTATION_ROADMAP.md), không gồm chờ account/quota. `Expected files` là khu vực dự kiến, chưa tồn tại; chọn tên cuối khi scaffold. Mỗi task hoàn thành khi acceptance và test nêu trong hàng đạt, không chỉ file xuất hiện.
+Trạng thái: **implemented (`P0-01..15` & `P1-01..05` + `SPEC_06..13` `verified-runtime` local, 2026-12-07; cổng live `G2-provider` & `G3-live` chờ cấp API key thật)**. ID ổn định `P0-xx`, `P1-xx`. Xem bản đồ lát cắt chi tiết tại [00_SPEC_OVERVIEW.md](specs/00_SPEC_OVERVIEW.md) và báo cáo kiểm thử/benchmark tại [10_TEST_AND_RELEASE_PLAN.md](10_TEST_AND_RELEASE_PLAN.md).
 
 | ID/priority | Depends | Task; expected files | Acceptance/test | Ước lượng |
 |---|---|---|---|---|

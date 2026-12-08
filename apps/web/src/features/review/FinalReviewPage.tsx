@@ -122,7 +122,7 @@ export function FinalReviewPage() {
       a.download = `muse_export_${project.id}.zip`;
       a.click();
       URL.revokeObjectURL(url);
-      setNotice("Đã tải xuống gói xuất bản kỹ thuật Gate G2 (.zip gồm video.mp4 + metadata.json + provenance.json).");
+      setNotice("Đã tải xuống gói xuất bản kỹ thuật Gate G2 (.zip gồm video.mp4 + thumbnail.png + metadata.json + provenance.json).");
     } catch (err) {
       setError(err as MuseApiError);
     } finally {
@@ -172,10 +172,24 @@ export function FinalReviewPage() {
                   aria-label="Trình xem trước Shorts 9:16"
                   controls
                   preload="metadata"
+                  poster={latestArtifact.thumbnail_url ? museApi.resolveStreamUrl(latestArtifact.thumbnail_url) : undefined}
                   src={museApi.resolveStreamUrl(latestArtifact.stream_url)}
                   className="w-full h-full object-contain"
                 />
               </div>
+              {latestArtifact.thumbnail_url ? (
+                <div className="w-full flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-300">
+                  <span>Cover Thumbnail 9:16 (PNG 1080×1920):</span>
+                  <a
+                    href={museApi.resolveStreamUrl(latestArtifact.thumbnail_url)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-indigo-400 hover:text-indigo-300 font-medium"
+                  >
+                    Xem / Tải Thumbnail
+                  </a>
+                </div>
+              ) : null}
               <div className="w-full text-xs text-slate-400 space-y-1">
                 <p>
                   Artifact: <code>{latestArtifact.id}</code> · QA:{" "}

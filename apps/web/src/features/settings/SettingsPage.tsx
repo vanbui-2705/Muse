@@ -1,12 +1,14 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { MuseApiError, museApi } from "../../api/client";
-import type { BudgetSettings, ProviderConfigStatus, ProviderKey } from "../../api/types";
+import type { BudgetSettings, ProviderConfigStatus, ProviderKey, RuntimeBackendsSettings } from "../../api/types";
 import { ErrorBanner } from "../../components/Layout";
 
 const PROVIDER_LABELS: Record<ProviderKey, string> = {
-  meta: "Meta Model API (Muse Spark / Muse Image)",
-  tts: "Text-to-Speech (TTS Provider)",
-  youtube: "YouTube Data API v3 (OAuth Client Secret)",
+  meta: "LLM & Image Primary API (Meta / OpenAI / Gemini)",
+  tts: "Text-to-Speech (Google Cloud / OpenAI / SAPI)",
+  youtube: "YouTube Data & Analytics API (OAuth Client Secret)",
+  notify: "Operator Alerts (Webhook URL / Telegram Bot Token)",
+  pexels: "Pexels Stock Video & Photo API (0 USD Royalty-Free B-Roll)",
 };
 
 export function SettingsPage() {
@@ -20,6 +22,8 @@ export function SettingsPage() {
     meta: "",
     tts: "",
     youtube: "",
+    notify: "",
+    pexels: "",
   });
   const [busyProvider, setBusyProvider] = useState<ProviderKey | null>(null);
 
@@ -28,16 +32,35 @@ export function SettingsPage() {
   const [currency, setCurrency] = useState<string>("USD");
   const [savingBudget, setSavingBudget] = useState(false);
 
+  const [runtimeCfg, setRuntimeCfg] = useState<RuntimeBackendsSettings>({
+    llm_backend: "fake",
+    llm_model: "",
+    image_backend: "fake",
+    tts_backend: "fake",
+    tts_voice_name: "vi-VN-Neural2-D",
+    youtube_backend: "fake",
+    youtube_client_id: "",
+    oauth_redirect_uri: "http://127.0.0.1:8000/api/v1/channels/oauth/callback",
+  });
+  const [savingRuntime, setSavingRuntime] = useState(false);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [provRes, budRes] = await Promise.all([museApi.listProviders(), museApi.getBudgets()]);
+      const [provRes, budRes, rtRes] = await Promise.all([
+        museApi.listProviders(),
+        museApi.getBudgets(),
+        museApi.getRuntimeBackends().catch(() => null),
+      ]);
       setProviders(provRes.providers);
       setBudgets(budRes);
       setProjectMinor(budRes.per_project_minor);
       setRunMinor(budRes.per_run_minor);
       setCurrency(budRes.currency);
+      if (rtRes) {
+        setRuntimeCfg(rtRes);
+      }
     } catch (err) {
       setError(err as MuseApiError);
     } finally {
@@ -118,6 +141,32 @@ export function SettingsPage() {
       setError(err as MuseApiError);
     } finally {
       setSavingBudget(false);
+    }
+  };
+
+  const handleSaveRuntime = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingRuntime(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await museApi.saveRuntimeBackends({
+        llm_backend: runtimeCfg.llm_backend,
+        llm_model: runtimeCfg.llm_model,
+        image_backend: runtimeCfg.image_backend,
+        tts_backend: runtimeCfg.tts_backend,
+        tts_voice_name: runtimeCfg.tts_voice_name,
+        youtube_backend: runtimeCfg.youtube_backend,
+        youtube_client_id: runtimeCfg.youtube_client_id,
+      });
+      setRuntimeCfg(saved);
+      setNotice(
+        `Đã kích hoạt nóng chế độ chạy: LLM=${saved.llm_backend} · Image=${saved.image_backend} · TTS=${saved.tts_backend} · YouTube=${saved.youtube_backend} (không cần khởi động lại server).`
+      );
+    } catch (err) {
+      setError(err as MuseApiError);
+    } finally {
+      setSavingRuntime(false);
     }
   };
 
@@ -305,6 +354,149 @@ export function SettingsPage() {
                   className="flex-1 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-sm font-medium text-white"
                 >
                   Lưu Ngân sách
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section className="rounded-xl border border-indigo-800/70 bg-slate-900/70 p-5 space-y-4">
+            <div>
+              <h2 className="text-lg font-semibold text-white">
+                3. Chế độ Vận hành Thực tế (Plug-and-Play Runtime Switcher)
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Sau khi dán API Key ở mục 1 bên trên, chỉ cần chọn nhà cung cấp thật tại đây và bấm{" "}
+                <strong>Kích hoạt Chế độ Chạy</strong> — hệ thống áp dụng ngay lập tức mà không cần sửa <code>.env</code> hay khởi động lại server.
+              </p>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveRuntime(e)} className="grid gap-4 sm:grid-cols-3 text-xs">
+              <label className="block text-slate-300">
+                LLM Backend (DNA / Ideation / Script)
+                <select
+                  aria-label="Chế độ LLM Backend"
+                  value={runtimeCfg.llm_backend}
+                  onChange={(e) =>
+                    setRuntimeCfg((prev) => ({
+                      ...prev,
+                      llm_backend: e.target.value as RuntimeBackendsSettings["llm_backend"],
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="fake">fake (Chạy thử Offline - 0 USD)</option>
+                  <option value="gemini">gemini (Google Gemini API)</option>
+                  <option value="openai">openai (OpenAI ChatGPT API)</option>
+                  <option value="meta">meta (Meta Model API)</option>
+                </select>
+              </label>
+
+              <label className="block text-slate-300">
+                Tên Model LLM (để trống = tự chọn chuẩn)
+                <input
+                  type="text"
+                  placeholder="gemini-2.5-flash / gpt-4o-mini..."
+                  value={runtimeCfg.llm_model}
+                  onChange={(e) => setRuntimeCfg((prev) => ({ ...prev, llm_model: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </label>
+
+              <label className="block text-slate-300">
+                Image Backend (Ảnh từng cảnh 9:16)
+                <select
+                  aria-label="Chế độ Image Backend"
+                  value={runtimeCfg.image_backend}
+                  onChange={(e) =>
+                    setRuntimeCfg((prev) => ({
+                      ...prev,
+                      image_backend: e.target.value as RuntimeBackendsSettings["image_backend"],
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="fake">fake (Khung đồ họa Offline - 0 USD)</option>
+                  <option value="gemini">gemini (Google Imagen 3)</option>
+                  <option value="openai">openai (OpenAI gpt-image-1 / DALL-E)</option>
+                  <option value="meta">meta (Meta Muse Image)</option>
+                </select>
+              </label>
+
+              <label className="block text-slate-300">
+                TTS Backend (Giọng đọc thuyết minh)
+                <select
+                  aria-label="Chế độ TTS Backend"
+                  value={runtimeCfg.tts_backend}
+                  onChange={(e) =>
+                    setRuntimeCfg((prev) => ({
+                      ...prev,
+                      tts_backend: e.target.value as RuntimeBackendsSettings["tts_backend"],
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="fake">fake (Tone nhịp đọc Offline - 0 USD)</option>
+                  <option value="windows_sapi">windows_sapi (Giọng Windows SAPI5 - 0 USD)</option>
+                  <option value="google_cloud_tts">google_cloud_tts (Google Neural2 Tiếng Việt)</option>
+                  <option value="openai_tts">openai_tts (OpenAI Audio Speech)</option>
+                </select>
+              </label>
+
+              <label className="block text-slate-300">
+                Mã Giọng đọc TTS (Voice Name)
+                <input
+                  type="text"
+                  placeholder="vi-VN-Neural2-D hoặc alloy"
+                  value={runtimeCfg.tts_voice_name}
+                  onChange={(e) => setRuntimeCfg((prev) => ({ ...prev, tts_voice_name: e.target.value }))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </label>
+
+              <label className="block text-slate-300">
+                Chế độ Kênh YouTube (OAuth &amp; Upload)
+                <select
+                  aria-label="Chế độ YouTube Backend"
+                  value={runtimeCfg.youtube_backend}
+                  onChange={(e) =>
+                    setRuntimeCfg((prev) => ({
+                      ...prev,
+                      youtube_backend: e.target.value as RuntimeBackendsSettings["youtube_backend"],
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="fake">fake (Mô phỏng an toàn Offline)</option>
+                  <option value="official">official (YouTube Data &amp; Analytics API thật)</option>
+                </select>
+              </label>
+
+              <div className="sm:col-span-2">
+                <label className="block text-slate-300">
+                  Google OAuth 2.0 Client ID (dành cho YouTube chế độ <code>official</code>; Client Secret nhập ở thẻ YouTube mục 1)
+                  <input
+                    type="text"
+                    placeholder="xxxxxx.apps.googleusercontent.com"
+                    value={runtimeCfg.youtube_client_id}
+                    onChange={(e) => setRuntimeCfg((prev) => ({ ...prev, youtube_client_id: e.target.value }))}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white font-mono"
+                  />
+                </label>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Authorized Redirect URI cần khai báo trong Google Cloud Console:{" "}
+                  <code className="text-indigo-300 select-all">
+                    {runtimeCfg.oauth_redirect_uri || "http://127.0.0.1:8000/api/v1/channels/oauth/callback"}
+                  </code>
+                </p>
+              </div>
+
+              <div className="flex items-end">
+                <button
+                  type="submit"
+                  disabled={savingRuntime}
+                  className="w-full px-4 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-sm font-semibold text-white"
+                >
+                  Kích hoạt Chế độ Chạy
                 </button>
               </div>
             </form>

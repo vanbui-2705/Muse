@@ -6,6 +6,8 @@ import type {
   BackupVerifyResult,
   HealthStatus,
   JobRecord,
+  NotificationDeliveryRecord,
+  NotificationSettingsPublic,
   UsageLedgerSummary,
 } from "../../api/types";
 import { ErrorBanner } from "../../components/Layout";
@@ -24,6 +26,13 @@ export function OperationsPage() {
   const [backups, setBackups] = useState<BackupRecord[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([]);
   const [verifyResult, setVerifyResult] = useState<BackupVerifyResult | null>(null);
+  const [notifyCfg, setNotifyCfg] = useState<NotificationSettingsPublic | null>(null);
+  const [deliveries, setDeliveries] = useState<NotificationDeliveryRecord[]>([]);
+
+  const [notifyEnabled, setNotifyEnabled] = useState(false);
+  const [notifyChannelType, setNotifyChannelType] = useState<"webhook" | "telegram">("webhook");
+  const [telegramChatId, setTelegramChatId] = useState("");
+  const [notifySecretInput, setNotifySecretInput] = useState("");
 
   const [backupLabel, setBackupLabel] = useState("");
   const [loading, setLoading] = useState(true);
@@ -34,18 +43,27 @@ export function OperationsPage() {
   const loadAll = useCallback(async () => {
     setError(null);
     try {
-      const [h, u, jRes, bRes, aRes] = await Promise.all([
+      const [h, u, jRes, bRes, aRes, nCfg, nDel] = await Promise.all([
         museApi.getHealth(),
         museApi.getOperationsUsage(),
         museApi.listOperationsJobs(),
         museApi.listBackups(),
         museApi.listAuditEvents(50),
+        museApi.getNotificationSettings().catch(() => null),
+        museApi.listNotificationDeliveries(15).catch(() => ({ deliveries: [] })),
       ]);
       setHealth(h);
       setUsage(u);
       setJobs(jRes.jobs);
       setBackups(bRes.backups);
       setAuditEvents(aRes.events);
+      if (nCfg) {
+        setNotifyCfg(nCfg);
+        setNotifyEnabled(nCfg.enabled);
+        setNotifyChannelType(nCfg.channel_type);
+        setTelegramChatId(nCfg.telegram_chat_id);
+      }
+      setDeliveries(nDel.deliveries);
     } catch (err) {
       setError(err as MuseApiError);
     } finally {
@@ -117,6 +135,45 @@ export function OperationsPage() {
       await museApi.retryJob(jobId);
       await loadAll();
       setNotice(`Đã xếp hàng chạy lại Job ${jobId}.`);
+    } catch (err) {
+      setError(err as MuseApiError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveNotifySettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      if (notifySecretInput.trim()) {
+        await museApi.saveProviderCredential("notify", notifySecretInput.trim());
+        setNotifySecretInput("");
+      }
+      await museApi.updateNotificationSettings({
+        enabled: notifyEnabled,
+        channel_type: notifyChannelType,
+        telegram_chat_id: telegramChatId.trim(),
+      });
+      await loadAll();
+      setNotice("Đã lưu cấu hình cảnh báo vận hành (Webhook / Telegram Bot).");
+    } catch (err) {
+      setError(err as MuseApiError);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSendTestPing = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await museApi.sendTestNotification();
+      await loadAll();
+      setNotice(`Đã gửi thử cảnh báo (${res.channel_type}): trạng thái = ${res.status}.`);
     } catch (err) {
       setError(err as MuseApiError);
     } finally {
@@ -305,6 +362,114 @@ export function OperationsPage() {
           </div>
         </section>
       </div>
+
+      {/* 5. Operator Notification Webhooks & Telegram Alerts (SPEC_13) */}
+      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-white">
+              5. Cảnh báo Vận hành qua Webhook / Telegram Bot (SPEC_13)
+            </h2>
+            <p className="text-xs text-slate-400">
+              Gửi thông báo không chặn Worker khi Script/Render sẵn sàng duyệt hoặc khi gặp sự cố <code>publish_unknown</code>.
+            </p>
+          </div>
+          {notifyCfg ? (
+            <span
+              className={`px-2.5 py-1 rounded-full border text-xs ${
+                notifyCfg.secret_configured
+                  ? "bg-emerald-950/70 border-emerald-700 text-emerald-200"
+                  : "bg-slate-800 border-slate-700 text-slate-300"
+              }`}
+            >
+              Secret: {notifyCfg.secret_configured ? `Đã cấu hình (${notifyCfg.secret_source})` : "Chưa đặt"}
+            </span>
+          ) : null}
+        </div>
+
+        <form onSubmit={handleSaveNotifySettings} className="grid gap-3 md:grid-cols-4 items-end text-xs">
+          <label className="flex items-center gap-2 text-slate-200 pb-2">
+            <input
+              type="checkbox"
+              checked={notifyEnabled}
+              onChange={(e) => setNotifyEnabled(e.target.checked)}
+              className="rounded border-slate-600"
+            />
+            Bật gửi cảnh báo tự động
+          </label>
+
+          <label className="block text-slate-300">
+            Kênh nhận thông báo
+            <select
+              aria-label="Kênh nhận cảnh báo"
+              value={notifyChannelType}
+              onChange={(e) => setNotifyChannelType(e.target.value as "webhook" | "telegram")}
+              className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+            >
+              <option value="webhook">JSON Webhook URL</option>
+              <option value="telegram">Telegram Bot API</option>
+            </select>
+          </label>
+
+          <label className="block text-slate-300">
+            Telegram Chat ID (nếu dùng Telegram)
+            <input
+              type="text"
+              placeholder="-100123456789"
+              value={telegramChatId}
+              onChange={(e) => setTelegramChatId(e.target.value)}
+              className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+            />
+          </label>
+
+          <label className="block text-slate-300">
+            Webhook URL / Bot Token (Write-Only)
+            <input
+              type="password"
+              placeholder="Nhập mới để cập nhật..."
+              value={notifySecretInput}
+              onChange={(e) => setNotifySecretInput(e.target.value)}
+              className="mt-1 w-full rounded-lg bg-slate-950 border border-slate-700 px-3 py-2 text-white"
+            />
+          </label>
+
+          <div className="md:col-span-4 flex flex-wrap items-center gap-2 pt-1">
+            <button
+              type="submit"
+              disabled={busy}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs font-semibold text-white"
+            >
+              Lưu Cấu hình Cảnh báo
+            </button>
+            <button
+              type="button"
+              disabled={busy || !notifyCfg?.secret_configured}
+              onClick={() => void handleSendTestPing()}
+              className="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 disabled:opacity-40 text-xs font-medium text-slate-200"
+            >
+              Gửi Thử Ping
+            </button>
+          </div>
+        </form>
+
+        {deliveries.length > 0 ? (
+          <div className="space-y-1.5 pt-2 text-xs">
+            <p className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+              Lịch sử gửi cảnh báo gần nhất
+            </p>
+            {deliveries.slice(0, 6).map((d) => (
+              <div key={d.id} className="flex flex-wrap items-center justify-between rounded border border-slate-800 bg-slate-950/70 px-3 py-2">
+                <span>
+                  <strong>{d.event_kind}</strong> ({d.channel_type}) — {d.summary}
+                </span>
+                <span className={d.status === "sent" ? "text-emerald-300 font-semibold" : "text-rose-300 font-semibold"}>
+                  {d.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </section>
     </div>
   );
 }

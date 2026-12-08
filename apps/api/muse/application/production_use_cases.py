@@ -354,6 +354,10 @@ class ProductionUseCases:
         zip_buf = io.BytesIO()
         with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("video.mp4", mp4_bytes)
+            if artifact.get("thumbnail_relative_path"):
+                thumb_path = self.file_store.resolve_safe_relative(str(artifact["thumbnail_relative_path"]))
+                if thumb_path.exists():
+                    zf.writestr("thumbnail.png", thumb_path.read_bytes())
             zf.writestr("metadata.json", json.dumps(meta_export, ensure_ascii=False, indent=2))
             zf.writestr("provenance.json", json.dumps(prov_export, ensure_ascii=False, indent=2))
 
@@ -366,3 +370,19 @@ class ProductionUseCases:
             declared_mime="application/json",
         )
         return zip_bytes, meta_export
+
+    def delete_asset_safely(
+        self,
+        *,
+        asset_id: str,
+        actor_id: str,
+        correlation_id: str,
+    ) -> dict[str, Any]:
+        deleted = self.production_repo.delete_unreferenced_asset(
+            asset_id=asset_id,
+            actor_id=actor_id,
+            correlation_id=correlation_id,
+        )
+        abs_path = self.file_store.resolve_safe_relative(str(deleted["relative_path"]))
+        abs_path.unlink(missing_ok=True)
+        return {"deleted_asset_id": asset_id, "freed_bytes": deleted["size_bytes"]}

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from muse.application.ideation_use_cases import TopicIdeationUseCases
+from muse.application.notification_service import NotificationService
 from muse.application.operations_use_cases import OperationsUseCases
+from muse.application.smart_edit_use_cases import SmartEditUseCases
 from muse.application.p1_use_cases import P1GrowthUseCases
 from muse.application.production_use_cases import ProductionUseCases
 from muse.application.project_use_cases import ProjectsAndScriptsUseCases
 from muse.application.publishing_use_cases import PublishingUseCases
 from muse.application.use_cases import ChannelsAndSkillsUseCases, SettingsUseCases
 from muse.application.workflow_loader import WorkflowPackLoader
+from muse.application.workflow_tuning_use_cases import WorkflowTuningUseCases
 from muse.config import AppConfig
 from muse.infrastructure.db.p1_repositories import P1Repository
 from muse.infrastructure.db.production_repositories import ProductionRepository
@@ -22,16 +26,18 @@ from muse.infrastructure.db.repositories import (
 )
 from muse.infrastructure.db.sqlite_conn import SqliteDatabase
 from muse.infrastructure.media.ffmpeg_tools import FfprobeInspector, SafeFfmpegRenderer
+from muse.infrastructure.media.smart_ffmpeg_editor import SmartFfmpegEditor
+from muse.infrastructure.providers.stock_adapters import PexelsStockAdapter
 from muse.infrastructure.providers.llm_adapters import (
     ChannelAnalysisLlmPort,
-    FakeChannelAnalysisLlmAdapter,
-    MetaChannelAnalysisLlmAdapter,
+    DynamicRoutingLlmAdapter,
 )
 from muse.infrastructure.providers.media_adapters import (
     MediaSynthesisPort,
     MetaImageAndConfigurableTtsAdapter,
 )
 from muse.infrastructure.providers.youtube_adapters import (
+    DynamicRoutingYouTubeAdapter,
     FakeYouTubePublishAdapter,
     OfficialYouTubeDataApiAdapter,
     YouTubePublishPort,
@@ -73,6 +79,11 @@ class AppContainer:
     publishing_uc: PublishingUseCases
     p1_uc: P1GrowthUseCases
     ops_uc: OperationsUseCases
+    wf_tuning_uc: WorkflowTuningUseCases
+    ideation_uc: TopicIdeationUseCases
+    notification_service: NotificationService
+    smart_edit_uc: SmartEditUseCases
+    stock_adapter: PexelsStockAdapter
     worker: WorkerEngine
 
 
@@ -108,7 +119,7 @@ def build_container(
     publishing_repo = PublishingRepository(db, audit_repo)
     p1_repo = P1Repository(db, audit_repo)
     queue_repo = JobQueueRepository(db, audit_repo)
-    workflow_loader = WorkflowPackLoader(cfg.workflows_dir)
+    workflow_loader = WorkflowPackLoader(cfg.workflows_dir, db=db)
 
     ffprobe = FfprobeInspector(cfg.ffprobe_bin)
     ffmpeg_renderer = SafeFfmpegRenderer(
@@ -116,34 +127,72 @@ def build_container(
         timeout_seconds=float(cfg.render_timeout_seconds),
     )
 
+    default_runtime: dict[str, str] = {
+        "llm_backend": cfg.llm_backend,
+        "llm_model": "",
+        "image_backend": cfg.image_backend,
+        "tts_backend": cfg.tts_backend,
+        "tts_voice_name": cfg.tts_voice_name,
+        "youtube_backend": cfg.youtube_backend,
+        "youtube_client_id": cfg.youtube_client_id,
+    }
+
+    def _get_runtime() -> dict[str, str]:
+        stored, _ = settings_repo.get_setting("runtime_backends")
+        return {**default_runtime, **(stored or {})}
+
+    def _get_youtube_client_secret() -> str:
+        raw = secret_store.get_secret("youtube")
+        if raw:
+            try:
+                import json
+
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    return str(parsed.get("client_secret") or cfg.youtube_client_secret)
+            except ValueError:
+                return raw
+        return cfg.youtube_client_secret
+
     if llm_adapter_override is not None:
-        llm_adapter = llm_adapter_override
-    elif cfg.llm_backend == "meta":
-        llm_adapter = MetaChannelAnalysisLlmAdapter(secret_store, base_url=cfg.meta_base_url)
+        llm_adapter: ChannelAnalysisLlmPort = llm_adapter_override
     else:
-        llm_adapter = FakeChannelAnalysisLlmAdapter()
+        llm_adapter = DynamicRoutingLlmAdapter(
+            secret_store=secret_store,
+            meta_base_url=cfg.meta_base_url,
+            openai_base_url=cfg.openai_llm_base_url,
+            gemini_base_url=cfg.gemini_llm_base_url,
+            runtime_getter=_get_runtime,
+        )
 
     if media_adapter_override is not None:
-        media_adapter = media_adapter_override
+        media_adapter: MediaSynthesisPort = media_adapter_override
     else:
         media_adapter = MetaImageAndConfigurableTtsAdapter(
             secret_store,
             image_backend=cfg.image_backend,
             tts_backend=cfg.tts_backend,
             meta_base_url=cfg.meta_base_url,
+            openai_image_base_url=cfg.openai_llm_base_url,
+            gemini_image_base_url=cfg.gemini_llm_base_url,
             tts_voice_name=cfg.tts_voice_name,
             openai_tts_base_url=cfg.openai_tts_base_url,
+            runtime_getter=_get_runtime,
         )
 
     if youtube_adapter_override is not None:
-        youtube_adapter = youtube_adapter_override
-    elif cfg.youtube_backend == "official":
-        youtube_adapter = OfficialYouTubeDataApiAdapter(
-            client_id=cfg.youtube_client_id,
-            client_secret=cfg.youtube_client_secret,
-        )
+        youtube_adapter: YouTubePublishPort = youtube_adapter_override
     else:
-        youtube_adapter = FakeYouTubePublishAdapter()
+        youtube_adapter = DynamicRoutingYouTubeAdapter(
+            fake=FakeYouTubePublishAdapter(),
+            official=OfficialYouTubeDataApiAdapter(
+                client_id=cfg.youtube_client_id,
+                client_secret=cfg.youtube_client_secret,
+                client_id_getter=lambda: _get_runtime().get("youtube_client_id") or cfg.youtube_client_id,
+                client_secret_getter=_get_youtube_client_secret,
+            ),
+            runtime_getter=_get_runtime,
+        )
 
     settings_uc = SettingsUseCases(
         secret_store=secret_store,
@@ -151,6 +200,7 @@ def build_container(
         audit_repo=audit_repo,
         queue_repo=queue_repo,
         llm_adapter=llm_adapter,
+        default_runtime_backends=default_runtime,
     )
     channels_uc = ChannelsAndSkillsUseCases(
         channels_repo=channels_repo,
@@ -206,6 +256,47 @@ def build_container(
         audit_repo=audit_repo,
         publishing_repo=publishing_repo,
     )
+    wf_tuning_uc = WorkflowTuningUseCases(
+        db=db,
+        audit_repo=audit_repo,
+        channels_repo=channels_repo,
+        workflow_loader=workflow_loader,
+        llm_adapter=llm_adapter,
+    )
+    ideation_uc = TopicIdeationUseCases(
+        db=db,
+        channels_repo=channels_repo,
+        p1_repo=p1_repo,
+        projects_repo=projects_repo,
+        projects_uc=projects_uc,
+        settings_repo=settings_repo,
+        queue_repo=queue_repo,
+        audit_repo=audit_repo,
+        llm_adapter=llm_adapter,
+    )
+    notification_service = NotificationService(
+        db=db,
+        settings_repo=settings_repo,
+        secret_store=secret_store,
+        audit_repo=audit_repo,
+    )
+    smart_editor = SmartFfmpegEditor(
+        ffmpeg_bin=cfg.ffmpeg_bin,
+        ffprobe=ffprobe,
+        timeout_seconds=float(cfg.render_timeout_seconds),
+    )
+    stock_adapter = PexelsStockAdapter(secret_store)
+    smart_edit_uc = SmartEditUseCases(
+        projects_repo=projects_repo,
+        production_repo=production_repo,
+        audit_repo=audit_repo,
+        file_store=file_store,
+        ffprobe=ffprobe,
+        ffmpeg_renderer=ffmpeg_renderer,
+        smart_editor=smart_editor,
+        stock_adapter=stock_adapter,
+        workflow_loader=workflow_loader,
+    )
     worker = WorkerEngine(
         queue_repo=queue_repo,
         channels_repo=channels_repo,
@@ -221,6 +312,7 @@ def build_container(
         ffprobe=ffprobe,
         ffmpeg_renderer=ffmpeg_renderer,
         file_store=file_store,
+        notification_service=notification_service,
         max_video_duration_ms=cfg.max_video_duration_ms,
         lease_seconds=cfg.job_lease_seconds,
         heartbeat_seconds=cfg.job_heartbeat_seconds,
@@ -253,5 +345,10 @@ def build_container(
         publishing_uc=publishing_uc,
         p1_uc=p1_uc,
         ops_uc=ops_uc,
+        wf_tuning_uc=wf_tuning_uc,
+        ideation_uc=ideation_uc,
+        notification_service=notification_service,
+        smart_edit_uc=smart_edit_uc,
+        stock_adapter=stock_adapter,
         worker=worker,
     )
